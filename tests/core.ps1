@@ -547,6 +547,19 @@ try {
     New-CpLauncher "$Sb\swap\cpmods.exe"
     Check ((Get-Item "$Sb\swap\cpmods.exe").VersionInfo.FileVersion -eq (Get-CpVersion)) 'T37 cpmods.exe compiles and carries the app version'
 
+    Write-Host '--- T38: Nexus 429 (too many requests): retried while time allows, then a clear message; other errors pass through'
+    $mk = { param($code) [Microsoft.PowerShell.Commands.HttpResponseException]::new("HTTP $code", [Net.Http.HttpResponseMessage]::new($code)) }
+    $tries = @{ n = 0 }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $v = Invoke-NexusRetry { $tries.n++; if ($tries.n -eq 1) { throw (& $mk 429) }; 'ok' } $null ([datetime]::UtcNow.AddSeconds(30))
+    Check ($v -eq 'ok' -and $tries.n -eq 2 -and $sw.Elapsed.TotalSeconds -ge 9) "T38 a 429 is retried after a wait ($($tries.n) tries, $([int]$sw.Elapsed.TotalSeconds) s)"
+    $sw.Restart(); $err = try { Invoke-NexusRetry { throw (& $mk 429) } $null ([datetime]::UtcNow.AddSeconds(5)); 'none' } catch { $_.Exception.Message }
+    Check ($err -eq (Get-NexusBusyMessage) -and $sw.Elapsed.TotalSeconds -lt 3) "T38 no time left: the clear message at once, not 'no file': $err"
+    $sw.Restart(); $err = try { Invoke-NexusRetry { $r = [Net.Http.HttpResponseMessage]::new(429); $r.Headers.RetryAfter = [Net.Http.Headers.RetryConditionHeaderValue]::new([TimeSpan]::FromSeconds(447)); throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('x', $r) } $null ([datetime]::UtcNow.AddSeconds(150)); 'none' } catch { $_.Exception.Message }
+    Check ($err -match 'about 8 minutes' -and $sw.Elapsed.TotalSeconds -lt 3) "T38 a Retry-After longer than the time left: says how long, no pointless retries: $err"
+    $err = try { Invoke-NexusRetry { throw (& $mk 404) }; 'none' } catch { Get-HttpErrorText $_ }
+    Check ($err -match 'HTTP 404') "T38 a 404 passes through unchanged: $err"
+
     Write-Host '--- T34: mouse onboard profiles: directory and polling rate bytes (as read from a PRO X 2)'
     $dir = [byte[]](0, 1, 1, 0, 0, 2, 0, 0, 1, 0, 1, 0) + [byte[]](@(0xFF) * 20)
     $pl = @(ConvertFrom-CpProfileDir $dir)

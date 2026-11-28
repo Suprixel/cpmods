@@ -159,6 +159,8 @@ function Send-Gql($Ctx, [string]$Raw, $Shared) {
     $c = $Shared.cache[$key]
     if ($c -and ([datetime]::UtcNow - $c.t).TotalSeconds -lt 300) { Send-Json $Ctx $c.v; return }
     $resp = Invoke-WebRequest -Method Post -Uri 'https://api.nexusmods.com/v2/graphql' -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($Raw)) -Headers @{ 'User-Agent' = 'cpmods/2.0' } -TimeoutSec 45 -SkipHttpErrorCheck
+    # Cloudflare answers a 429 in plain text ("error code: 1015"), which the page could not read
+    if ([int]$resp.StatusCode -eq 429) { throw (Get-NexusBusyMessage $(try { [int]"$($resp.Headers['Retry-After'])" } catch { 0 })) }
     $txt = if ($resp.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($resp.Content) } else { [string]$resp.Content }
     if ([int]$resp.StatusCode -eq 200 -and $txt -notmatch '"errors"\s*:') {
         # answers count for 5 min: older ones go now, so browsing Discover never piles them up (the cap bounds the rest)
@@ -478,7 +480,7 @@ function Invoke-CpRequest {
             'GET /api/check' { Send-Json $Ctx (Test-Install) }
             'GET /api/compat' {
                 $lr = try { Get-LaunchCached $Shared } catch { $null }
-                Send-Json $Ctx (Test-ModCompat -Loaded (Get-LoadedOkMods $lr))
+                Send-Json $Ctx (Test-ModCompat -Loaded (Get-LoadedOkMods $lr) -NxCache (Get-Cached $Shared 'nxinfo' 1800 { [hashtable]::Synchronized(@{}) }))
             }
             'POST /api/compat' {
                 if ("$($b.op)" -ne 'ignore') { throw "Unknown op $($b.op)" }
