@@ -999,7 +999,7 @@ function Get-ArchiveArea([string]$Name) {
 
 # Missing requirements, shared files, asset overlaps, replaced script functions, shared tweak records, outdated script mods,
 # author notes; each issue gets a risk (high/medium/low/ok) with the reasons behind it. $Loaded: mod names that loaded cleanly last launch
-function Test-ModCompat([hashtable]$Loaded) {
+function Test-ModCompat([hashtable]$Loaded, [hashtable]$NxCache) {
     $game = (Get-CpPaths).game
     $s = Get-State
     $set = Get-CpSettings
@@ -1023,11 +1023,15 @@ function Test-ModCompat([hashtable]$Loaded) {
     $ids = @($s.mods | Where-Object { $_.modId } | ForEach-Object { [int]$_.modId } | Sort-Object -Unique)
     $installed = [Collections.Generic.HashSet[int]]::new([int[]]$ids)
     $disabledIds = @($s.disabled | Where-Object { $_.modId } | ForEach-Object { [int]$_.modId })
-    # these change rarely: kept 30 min (per worker) and only mods not in it yet are asked for (saves ~2 s a check)
-    if ($null -eq $script:NxInfo -or ([datetime]::UtcNow - $script:NxInfoAt).TotalMinutes -ge 30) { $script:NxInfo = @{}; $script:NxInfoAt = [datetime]::UtcNow }
-    $more = Get-NexusModInfo @($ids | Where-Object { -not $script:NxInfo.ContainsKey($_) }) 'modId name author updatedAt uploader { name } description modRequirements { nexusRequirements { nodes { modId modName notes externalRequirement } } }'
-    foreach ($k in $more.Keys) { $script:NxInfo[$k] = $more[$k] }
-    $info = $script:NxInfo
+    # these change rarely: kept 30 min ($NxCache: shared by the server's workers, so updates mid-batch ask Nexus nothing)
+    # and only mods not in it yet are asked for (saves ~2 s a check)
+    if ($null -eq $NxCache) {
+        if ($null -eq $script:NxInfo -or ([datetime]::UtcNow - $script:NxInfoAt).TotalMinutes -ge 30) { $script:NxInfo = @{}; $script:NxInfoAt = [datetime]::UtcNow }
+        $NxCache = $script:NxInfo
+    }
+    $more = Get-NexusModInfo @($ids | Where-Object { -not $NxCache.ContainsKey($_) }) 'modId name author updatedAt uploader { name } description modRequirements { nexusRequirements { nodes { modId modName notes externalRequirement } } }'
+    foreach ($k in $more.Keys) { $NxCache[$k] = $more[$k] }
+    $info = $NxCache
     $nx = { param($name) $m = $byName[$name]; if ($m -and $m.modId) { $info[[int]$m.modId] } else { $null } }
     $plain = @{}
     foreach ($k in $info.Keys) { $plain[$k] = [Net.WebUtility]::HtmlDecode(("$($info[$k].description)" -replace '<br\s*/?>', "`n" -replace '\[/?[a-z\*]+[^\]]{0,60}\]', ' ')) }

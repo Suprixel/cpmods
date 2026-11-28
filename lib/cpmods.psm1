@@ -1,7 +1,7 @@
 # cpmods core: game state, tracked install/remove, frameworks, Nexus API
 $ErrorActionPreference = 'Stop'
 
-$script:AppVersion = '1.11.0'
+$script:AppVersion = '1.11.1'
 # App: the program files. Root: the data (config, state, downloads, backups). They share a folder in a git or older copy
 # (config.json beside the program); an installed copy keeps data in %LOCALAPPDATA%\cpmods, so an update can swap the app folder whole
 $script:App = Split-Path -Parent $PSScriptRoot
@@ -939,9 +939,30 @@ function Get-HttpErrorText($Err) {
     if ($code) { "$msg (HTTP $code)" } else { $msg }
 }
 
-function Invoke-NexusV1([string]$Path) {
-    try { Invoke-RestMethod "https://api.nexusmods.com/v1/$Path" -Headers (Get-NexusHeaders) -TimeoutSec 30 }
-    catch { throw "Nexus API: $(Get-HttpErrorText $_)" }
+# Nexus answers 429 (Cloudflare 1015) when too many requests came from this connection in a short time; it clears within minutes
+# (its answer says how long in Retry-After, seen at 447 s); callers spot this message by its start
+function Get-NexusBusyMessage([int]$Seconds) { 'Nexus is limiting requests from your connection for a moment (too many in a short time). ' + $(if ($Seconds -gt 90) { "Try again in about $([Math]::Ceiling($Seconds / 60)) minutes." } else { 'Wait a minute, then try again.' }) }
+function Test-NexusBusy($Err) { try { [int]$Err.Exception.Response.StatusCode -eq 429 } catch { $false } }
+# Runs a Nexus request again after a 429: waits Retry-After (or 10, 20, 40... s) while that ends before $Until
+function Invoke-NexusRetry([scriptblock]$Call, $Job, [datetime]$Until = [datetime]::UtcNow.AddSeconds(25)) {
+    $wait = 10
+    while ($true) {
+        try { return & $Call }
+        catch {
+            if (-not (Test-NexusBusy $_)) { throw }
+            $ra = try { [int]$_.Exception.Response.Headers.RetryAfter.Delta.TotalSeconds } catch { 0 }
+            $s = [Math]::Max($ra, $wait)
+            if ([datetime]::UtcNow.AddSeconds($s) -gt $Until) { throw (Get-NexusBusyMessage $ra) }
+            if ($Job) { $Job.phase = "Nexus is busy, trying again in $s s" }
+            Write-Note "Nexus answered 429 (too many requests), trying again in $s s" Yellow
+            Start-Sleep -Seconds $s; $wait *= 2
+        }
+    }
+}
+
+function Invoke-NexusV1([string]$Path, $Job, [datetime]$Until = [datetime]::UtcNow.AddSeconds(25)) {
+    try { Invoke-NexusRetry { Invoke-RestMethod "https://api.nexusmods.com/v1/$Path" -Headers (Get-NexusHeaders) -TimeoutSec 30 } $Job $Until }
+    catch { if ($_.Exception.Message -like 'Nexus is limiting*') { throw }; throw "Nexus API: $(Get-HttpErrorText $_)" }
 }
 
 # File details plus the archive manifest (file list, SHA256) Nexus publishes per upload
@@ -1031,13 +1052,20 @@ function Invoke-NxmDownload {
     $l = Resolve-NxmLink $Url
     $base = "games/$($script:NexusGame)/mods/$($l.modId)/files/$($l.fileId)"
     if ($Job) { $Job.phase = 'resolving' }
-    try { $fi = Invoke-NexusV1 "$base.json" }
-    catch { throw "Nexus has no file $($l.fileId) for mod $($l.modId). $($_.Exception.Message)" }
-    if ($Job) { $Job.title = "$($fi.name) $($fi.version)".Trim() }
-    try {
-        $links = Invoke-RestMethod ("https://api.nexusmods.com/v1/$base/download_link.json?key={0}&expires={1}" -f [uri]::EscapeDataString("$($l.key)"), [uri]::EscapeDataString("$($l.expires)")) -Headers (Get-NexusHeaders) -TimeoutSec 30
+    # a click on Slow download is kept through a short Nexus 429: retries stop 15 s before the link expires (at most 150 s)
+    $until = [datetime]::UtcNow.AddSeconds(150); $ex = [long]0
+    if ([long]::TryParse("$($l.expires)", [ref]$ex) -and $ex -gt 0) { $e = [DateTimeOffset]::FromUnixTimeSeconds($ex).UtcDateTime.AddSeconds(-15); if ($e -lt $until) { $until = $e } }
+    try { $fi = Invoke-NexusV1 "$base.json" $Job $until }
+    catch {
+        if ($_.Exception.Message -match '\(HTTP 404\)') { throw "Nexus has no file $($l.fileId) for mod $($l.modId). $($_.Exception.Message)" }
+        if ($_.Exception.Message -like 'Nexus is limiting*') { throw "$($_.Exception.Message) Then click Slow download again." }
+        throw
     }
-    catch { throw "Nexus refused the download link: $(Get-HttpErrorText $_). Links expire after a few minutes; click Slow download again." }
+    if ($Job) { $Job.title = "$($fi.name) $($fi.version)".Trim(); $Job.phase = 'resolving' }
+    try {
+        $links = Invoke-NexusRetry { Invoke-RestMethod ("https://api.nexusmods.com/v1/$base/download_link.json?key={0}&expires={1}" -f [uri]::EscapeDataString("$($l.key)"), [uri]::EscapeDataString("$($l.expires)")) -Headers (Get-NexusHeaders) -TimeoutSec 30 } $Job $until
+    }
+    catch { if ($_.Exception.Message -like 'Nexus is limiting*') { throw "$($_.Exception.Message) Then click Slow download again." }; throw "Nexus refused the download link: $(Get-HttpErrorText $_). Links expire after a few minutes; click Slow download again." }
     $uri = @($links)[0].URI
     if (-not $uri) { throw 'Nexus returned no download link' }
     if ($OnLinkReady) { & $OnLinkReady $l }
@@ -1108,7 +1136,7 @@ function Invoke-NexusGql([string]$Query, $Variables) {
     $body = @{ query = $Query }
     if ($Variables) { $body.variables = $Variables }
     $json = ConvertTo-Json -InputObject $body -Depth 20 -Compress
-    $r = Invoke-RestMethod -Method Post -Uri 'https://api.nexusmods.com/v2/graphql' -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -Headers @{ 'User-Agent' = 'cpmods/2.0' } -TimeoutSec 45
+    $r = Invoke-NexusRetry { Invoke-RestMethod -Method Post -Uri 'https://api.nexusmods.com/v2/graphql' -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($json)) -Headers @{ 'User-Agent' = 'cpmods/2.0' } -TimeoutSec 45 }
     if ($r.errors) { throw "Nexus: $($r.errors[0].message)" }
     $r.data
 }
