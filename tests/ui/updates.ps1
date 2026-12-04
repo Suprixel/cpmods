@@ -37,7 +37,10 @@ $stub = @'
   m9102: [{ fileId: 20, name: 'UpB main', version: '1', category: 'MAIN', date: 1000 }, { fileId: 21, name: 'UpB main', version: '2', category: 'MAIN', date: 2000 }],
   m9103: [{ fileId: 30, name: 'UpC main', version: '1', category: 'MAIN', date: 1000 }] };
   const real = window.fetch;
-  window.fetch = (u, o) => /\/api\/gql/.test(String(u)) && o && /modFiles/.test(o.body) ? Promise.resolve(new Response(JSON.stringify({ data: Object.fromEntries((JSON.parse(o.body).query.match(/m\d+(?=:)/g) || []).map(k => [k, F[k] || []])) }), { headers: { 'Content-Type': 'application/json' } })) : real(u, o); })();
+  // who made each mod (looked up after the check): no one, so the test stays off the network
+  const json = o => Promise.resolve(new Response(JSON.stringify(o), { headers: { 'Content-Type': 'application/json' } }));
+  window.fetch = (u, o) => /\/api\/gql/.test(String(u)) && o && /legacyModsByDomain/.test(o.body) ? json({ data: { legacyModsByDomain: { nodes: [] } } })
+    : /\/api\/gql/.test(String(u)) && o && /modFiles/.test(o.body) ? json({ data: Object.fromEntries((JSON.parse(o.body).query.match(/m\d+(?=:)/g) || []).map(k => [k, F[k] || []])) }) : real(u, o); })();
 '@
 try {
     Connect-Cdp 9339; [void](Invoke-Cdp 'Runtime.enable'); [void](Invoke-Cdp 'Page.enable')

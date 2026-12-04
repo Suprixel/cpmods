@@ -149,6 +149,22 @@ function global:Send-CpWinState($Active = $null) {
     $W.state = $s
     try { foreach ($p in $s.Split('|')) { $W.wv.CoreWebView2.PostWebMessageAsString($p) } } catch { }
 }
+# the page's WebView2 control; a dead one (browser process gone) is replaced, as WebView2 asks
+function global:New-CpWebView {
+    $W = $global:CpW
+    if ($W.wv) { $W.form.Controls.Remove($W.wv); try { $W.wv.Dispose() } catch { } }
+    $wv = [Microsoft.Web.WebView2.WinForms.WebView2]::new()
+    $wv.Dock = 'Fill'
+    $wv.DefaultBackgroundColor = $W.form.BackColor
+    $wv.Visible = -not $W.min
+    $cp = [Microsoft.Web.WebView2.WinForms.CoreWebView2CreationProperties]::new()
+    $cp.UserDataFolder = $W.udf
+    $cp.AdditionalBrowserArguments = $W.args
+    $wv.CreationProperties = $cp
+    $wv.add_CoreWebView2InitializationCompleted($W.onInit)
+    $W.form.Controls.Add($wv)
+    $W.wv = $wv; $W.low = $null; $W.susp = $false; $W.trimAt = $null; $W.state = ''
+}
 function global:Clear-CpWinSet($Core) {
     try { $infos = $Core.Environment.GetProcessInfos() } catch { return }
     foreach ($i in $infos) { try { $p = [Diagnostics.Process]::GetProcessById($i.ProcessId); $p.MaxWorkingSet = $p.MaxWorkingSet; $p.Dispose() } catch { } }
@@ -172,25 +188,17 @@ function Show-CpWindow {
     $form.MinimumSize = [Drawing.Size]::new([int](900 * $sc), [int](600 * $sc))
     if ($wp -and $wp.max) { $form.WindowState = 'Maximized' }
 
-    $wv = [Microsoft.Web.WebView2.WinForms.WebView2]::new()
-    $wv.Dock = 'Fill'
-    $wv.DefaultBackgroundColor = $form.BackColor
-    $cp = [Microsoft.Web.WebView2.WinForms.CoreWebView2CreationProperties]::new()
-    $cp.UserDataFolder = $DataDir
     # no background services; picture cache on disk capped at 50 MB
     $a = '--disable-background-networking --disable-component-update --disable-breakpad --disable-domain-reliability --disk-cache-size=52428800 --disable-features=msSmartScreenProtection,msWebOOUI,msPdfOOUI'
     if ($ui -and $ui.perf -and $ui.perf.gpu -eq $false) { $a += ' --disable-gpu --disable-gpu-compositing' }
     # test hook: -Dev window only, port from CPMODS_CDP
     if ($env:CPMODS_CDP -and $S.winTitle -like '*(dev)') { $a += " --remote-debugging-port=$([int]$env:CPMODS_CDP)" }
-    $cp.AdditionalBrowserArguments = $a
-    $wv.CreationProperties = $cp
-    $form.Controls.Add($wv)
-    $global:CpW = @{ form = $form; wv = $wv; min = $false; minAt = $null; susp = $false; trimAt = $null; last = 'Normal'; low = $null; freeAt = $null; framed = $false; strip = [Math]::Max(3, [int][Math]::Round(4 * $sc)); state = '' }
+    $global:CpW = @{ form = $form; wv = $null; udf = $DataDir; args = $a; onInit = $null; tries = 0; rebuild = $false; why = ''; min = $false; minAt = $null; susp = $false; trimAt = $null; last = 'Normal'; low = $null; freeAt = $null; framed = $false; strip = [Math]::Max(3, [int][Math]::Round(4 * $sc)); state = '' }
 
-    $wv.add_CoreWebView2InitializationCompleted({
+    $global:CpW.onInit = {
             param($s, $e)
             $W = $global:CpW; $S = $global:CpShared
-            if (-not $e.IsSuccess) { $S.winFail = "WebView2: $($e.InitializationException.Message)"; $S.winFallback = $true; $W.form.Close(); return }
+            if (-not $e.IsSuccess) { $W.why = "WebView2: $($e.InitializationException.Message)"; $W.rebuild = $true; return }
             $c = $W.wv.CoreWebView2
             $c.Settings.AreDevToolsEnabled = $false
             $c.Settings.IsStatusBarEnabled = $false
@@ -216,10 +224,17 @@ function Show-CpWindow {
             # the page sends links to the user's browser itself; anything else that tries to leave goes there too
             $c.add_NewWindowRequested({ param($x, $a) $a.Handled = $true; [void]$global:CpShared.urls.Add("$($a.Uri)") })
             $c.add_NavigationStarting({ param($x, $a) if ("$($a.Uri)" -notmatch '^http://(localhost|127\.0\.0\.1):\d+/') { $a.Cancel = $true; if ("$($a.Uri)" -match '^https?://') { [void]$global:CpShared.urls.Add("$($a.Uri)") } } })
-            $c.add_ProcessFailed({ param($x, $a) if ("$($a.ProcessFailedKind)" -match 'RenderProcess') { try { $global:CpW.wv.CoreWebView2.Reload() } catch { } } })
+            # the whole browser gone (seen: RivaTuner's RTSSHooks64.dll crashing it at startup) leaves a black window: new control
+            $c.add_ProcessFailed({
+                    param($x, $a)
+                    $k = "$($a.ProcessFailedKind)"
+                    if ($k -match 'RenderProcess') { try { $global:CpW.wv.CoreWebView2.Reload() } catch { } }
+                    elseif ($k -eq 'BrowserProcessExited') { $global:CpW.why = "WebView2 browser process ended (exit code $($a.ExitCode))"; $global:CpW.rebuild = $true }
+                })
             $S.winPid = $c.BrowserProcessId
             $c.Navigate($S.winUrl)
-        })
+        }
+    New-CpWebView
     $form.add_Shown({ [void]$global:CpW.wv.EnsureCoreWebView2Async($null) })
     # minimized: hide the page; the timer then frees memory and suspends it (no scripts, no CPU) until restored
     $form.add_Resize({
@@ -246,6 +261,13 @@ function Show-CpWindow {
                 $S.winShow = $false
                 if ($f.WindowState -eq 'Minimized') { $f.WindowState = $W.last }
                 $f.TopMost = $true; $f.TopMost = $false; $f.Activate(); $S.winFocus = $true
+            }
+            # replaced here, outside the dead control's own events; after 3 tries the browser takes over
+            if ($W.rebuild) {
+                $W.rebuild = $false; $W.tries++
+                if ($W.tries -gt 3) { $S.winFail = $W.why; $S.winFallback = $true; $f.Close(); return }
+                $S.winNote = "Built-in window: $($W.why); starting it again ($($W.tries)/3)"
+                New-CpWebView; [void]$W.wv.EnsureCoreWebView2Async($null); return
             }
             $c = $W.wv.CoreWebView2
             if (-not $c) { return }
@@ -277,7 +299,7 @@ function Show-CpWindow {
     try { [Windows.Forms.Application]::Run($form) }
     finally {
         $t.Stop(); $t.Dispose()
-        try { $wv.Dispose() } catch { }
+        try { $global:CpW.wv.Dispose() } catch { }
         try { $form.Dispose() } catch { }
         $global:CpW = $null
         $S.winOpen = $false; $S.winPid = 0; $S.winHwnd = 0

@@ -370,7 +370,7 @@ function Read-MiniDump([string]$Path) {
 }
 
 function Read-CrashText([string]$Dir) {
-    $o = [ordered]@{ reason = $null; expression = $null; message = $null; uptime = $null; stage = $null; world = $null; loadingSave = $null; gpu = $null; driver = $null; oom = $null; patch = $null }
+    $o = [ordered]@{ reason = $null; expression = $null; message = $null; uptime = $null; stage = $null; world = $null; gpu = $null; driver = $null; oom = $null; patch = $null; vramUsed = $null; vramTotal = $null }
     $stp = Join-Path $Dir 'stacktrace.txt'
     if (Test-Path -LiteralPath $stp) {
         foreach ($l in (Read-SharedLines $stp)) {
@@ -388,10 +388,11 @@ function Read-CrashText([string]$Dir) {
                 'uptimeSeconds' { $o.uptime = [int]$v }
                 'Game/LoadingStage' { $o.stage = $v }
                 'Game/SessionDesc/WorldName' { $o.world = $v }
-                'Game/SessionDesc/IsLoadingSavedSession' { $o.loadingSave = $v }
                 'Gpu/Device/Name' { $o.gpu = $v }
                 'Gpu/Device/DriverVersion' { $o.driver = $v }
                 'Engine/OOM' { $o.oom = $v }
+                'Gpu/Device/UsedMemoryMB' { $o.vramUsed = [int]$v }
+                'Gpu/Device/TotalMemoryMB' { $o.vramTotal = [int]$v }
                 'Game/Patch' { $o.patch = $v }
             }
         }
@@ -399,24 +400,126 @@ function Read-CrashText([string]$Dir) {
     $o
 }
 
-# Parsed crash reports, cached in state\crashes.json (a dump is read once)
+# what the graphics driver logged around a GPU crash (Windows System log), one line per distinct message
+function Get-GpuEvents([datetime]$At) {
+    $ev = try { @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; StartTime = $At.AddSeconds(-90); EndTime = $At.AddSeconds(30) } -ErrorAction Stop) } catch { @() }
+    $out = [ordered]@{}
+    foreach ($e in $ev) {
+        if ($e.ProviderName -notmatch '^(nvlddmkm|amdkmdag|amdkmdap|igfx\w*|Display)$') { continue }
+        if ($e.ProviderName -eq 'Display' -and $e.Id -ne 4101) { continue }
+        # NVIDIA's text is in the event data (its message file often does not resolve)
+        $txt = if ($e.ProviderName -eq 'Display') { ("$($e.Message)" -replace '\s+', ' ').Trim() } else { "$(@($e.Properties)[1].Value)".Trim() }
+        if (-not $txt) { $txt = ("$($e.Message)" -replace '\s+', ' ').Trim() }
+        $k = "$($e.ProviderName) $($e.Id) $($txt -replace '0x[0-9a-fA-F]+', '#')"
+        if ($out.Contains($k)) { $out[$k]['n']++ } elseif ($out.Count -lt 6) { $out[$k] = [ordered]@{ source = $e.ProviderName; id = $e.Id; text = $txt; n = 1 } }
+    }
+    @($out.Values)
+}
+
+#region Advanced Crash Reporter (a mod): its reports name a likely culprit and what to try
+function Get-AcrReports {
+    $d = Join-Path (Get-CpPaths).game 'bin\x64\plugins\AdvancedCrashReporter\reports'
+    if (-not (Test-Path -LiteralPath $d)) { return @() }
+    foreach ($f in @(Get-ChildItem -LiteralPath $d -Filter *.txt -File -ErrorAction SilentlyContinue)) {
+        if ($f.Name -notmatch '^(\d{8}-\d{6})-(crash|hang)-tid\d+-\d+\.txt$') { continue }
+        [pscustomobject]@{ name = $f.Name; path = $f.FullName; kind = $Matches[2]; time = [datetime]::ParseExact($Matches[1], 'yyyyMMdd-HHmmss', [Globalization.CultureInfo]::InvariantCulture) }
+    }
+}
+
+# header (summary, verdict), "what happened" with its steps, and the mod files it names; parsed once per file version
+$script:AcrCache = @{}
+function Read-AcrReport([string]$Path) {
+    $t = [IO.File]::GetLastWriteTimeUtc($Path).Ticks
+    $c = $script:AcrCache[$Path]
+    # a copy: callers replace fields of their own (never edit the arrays inside)
+    if ($c -and $c.t -eq $t) { $o = [ordered]@{}; foreach ($k in $c.v.Keys) { $o[$k] = $c.v[$k] }; return $o }
+    $o = [ordered]@{ file = [IO.Path]::GetFileName($Path); title = $null; summary = $null; verdict = $null; technical = $null; uptime = $null; what = @(); steps = @(); running = @(); hooks = @(); suspect = $null }
+    $sec = ''; $sub = ''; $inSteps = $false
+    $para = [Collections.Generic.List[string]]::new(); $what = [Collections.Generic.List[string]]::new(); $steps = [Collections.Generic.List[string]]::new()
+    $run = [Collections.Generic.List[string]]::new(); $hook = [Collections.Generic.List[string]]::new()
+    $n = 0
+    foreach ($l in (Read-SharedLines $Path)) {
+        if (++$n -gt 400 -or $sec -eq 'MOD LOG ERRORS JUST BEFORE THE CRASH') { break }
+        if ($l -match '^# ADVANCED CRASH REPORTER - (.+)$') { $o.title = $Matches[1].Trim(); continue }
+        if ($l -match '^# (.+?)(?: \(\d+\))?\s*$') { if ($para.Count) { $what.Add($para -join ' '); $para.Clear() }; $sec = $Matches[1].Trim(); $sub = ''; continue }
+        if ($l -match '^=+\s*$') { continue }
+        if (-not $sec) {
+            if ($l -match '^(Summary|Verdict|Technical)\s*:\s*(.+)$') { $o[$Matches[1].ToLower()] = $Matches[2].Trim() }
+            elseif ($l -match '^Process uptime\s*:\s*(?:(\d+)h\s*)?(?:(\d+)m\s*)?([\d.]+)s') { $o.uptime = [int](3600 * [int]"0$($Matches[1])" + 60 * [int]"0$($Matches[2])" + [double]$Matches[3]) }
+            continue
+        }
+        if ($sec -eq 'WHAT HAPPENED') {
+            if ($l -match '^-- Technical') { $sec = 'technical'; continue }
+            if ($l -match '^What to try:') { if ($para.Count) { $what.Add($para -join ' '); $para.Clear() }; $inSteps = $true; continue }
+            if ($inSteps) {
+                if ($l -match '^\s+\d+\.\s+(.+)$') { $steps.Add($Matches[1].Trim()) }
+                elseif ($l -match '^\s{3,}(\S.*)$' -and $steps.Count) { $steps[$steps.Count - 1] += ' ' + $Matches[1].Trim() }
+                continue
+            }
+            if ($l.Trim()) { $para.Add($l.Trim()) } elseif ($para.Count) { $what.Add($para -join ' '); $para.Clear() }
+            continue
+        }
+        if ($sec -eq 'MOD INVOLVEMENT') {
+            if ($l -match '^Mod code RUNNING') { $sub = 'run' }
+            elseif ($l -match '^Mod hooks on the call path') { $sub = 'hook' }
+            elseif ($l -match '^\S') { $sub = '' }
+            elseif ($sub -and $l -match '^\s{2}([^\s\[]+\.(?:dll|asi))\s') { if ($sub -eq 'run') { $run.Add($Matches[1]) } else { $hook.Add($Matches[1]) } }
+        }
+    }
+    if ($para.Count) { $what.Add($para -join ' ') }
+    $o.what = @($what | Where-Object { $_ -ne $o.verdict -and $_ -notmatch '^(Strong|Likely|Possible) culprit:|^Unknown culprit$' })
+    $o.steps = @($steps)
+    $o.running = @($run | Sort-Object -Unique); $o.hooks = @($hook | Sort-Object -Unique)
+    if ("$($o.technical)" -match 'prime suspect: ([^\s(]+\.(?:dll|asi))') { $o.suspect = $Matches[1] }
+    $script:AcrCache[$Path] = @{ t = $t; v = $o }
+    $n = [ordered]@{}; foreach ($k in $o.Keys) { $n[$k] = $o[$k] }
+    $n
+}
+#endregion
+
+# what kind of crash it was: the game's message, the module it died in, Advanced Crash Reporter's verdict
+$script:OverlayRx = '(?i)^(RTSSHooks64|GameOverlayRenderer64|DiscordHook64|graphics-hook64|nvspcap64|ReShade64|SpecialK64|EOSOVH-Win64-Shipping|overlay64|igo64)\.dll$'
+$script:DriverRx = '(?i)^(nvwgf2umx\w*|nvoglv64|nvgpucomp64|nvapi64|nvngx\w*|nvcuda64|amdxc64|amdxx64|atidxx64|amdvlk64|igd\w*64|igc64|igdumdim64|intelgfx\w*)\.dll$'
+function Get-CrashKind($C, $Acr, [bool]$ModRunning) {
+    $msg = "$($C.message)"; $mod = "$($C.module)"
+    if ($Acr -and $Acr.kindFile -eq 'hang') { return 'hang' }
+    if ($msg -match '(?i)Gpu Crash because of Page Fault' -or "$($Acr.title)" -match '(?i)GPU CRASH.*page fault') { return 'gpufault' }
+    if ($msg -match '(?i)Gpu Crash' -or "$($Acr.title)" -match '(?i)GPU CRASH') { return 'gpu' }
+    if ($C.oom -eq 'true' -or $msg -match '(?i)out of memory') { return 'oom' }
+    if ("$($Acr.verdict)" -match '(?i)limit on graphics objects') { return 'limit' }
+    if ($C.moduleMod -or $ModRunning) { return 'mod' }
+    if ($mod -match $script:OverlayRx) { return 'overlay' }
+    # ReShade and other injectors sit in the game folder as dxgi.dll / d3d12.dll
+    if ($mod -match '(?i)^(dxgi|d3d12|d3d11|dinput8)\.dll$' -and (Get-RelGamePath $C.modulePath)) { return 'overlay' }
+    if ($mod -match $script:DriverRx) { return 'driver' }
+    if ($mod -match '(?i)^Cyberpunk2077\.exe$' -or "$($Acr.technical)" -match '\[GAME-EXE\]') { return 'game' }
+    if ($mod -match '(?i)^(ntdll|kernelbase|kernel32|ucrtbase|msvcp\w+|vcruntime\w+|combase|user32|win32u|gdi32\w*|d3d12|d3d12core|dxgi|d3d11)\.dll$') { return 'windows' }
+    'unknown'
+}
+
+# Parsed crash reports, cached in state\crashes.json (a dump is read once), joined with Advanced Crash Reporter's report
+# of the same second; freezes and crashes only that mod recorded are listed too (the game keeps few crash folders)
 function Get-CrashList([int]$Max = 12) {
-    $folders = @(Get-CrashFolders | Select-Object -First $Max)
+    $all = @(Get-CrashFolders)
+    $folders = @($all | Select-Object -First $Max)
     $cf = Join-Path (Get-CpPaths).state 'crashes.json'
     $cache = @{}
     if (Test-Path -LiteralPath $cf) { try { $cache = Read-JsonFile $cf } catch { $cache = @{} } }
     if ($cache -isnot [Collections.IDictionary]) { $cache = @{} }
     $dirty = $false
     foreach ($f in $folders) {
-        if ($cache.Contains($f.id) -and $cache[$f.id].v -eq 3) { continue }
-        $info = [ordered]@{ v = 3; id = $f.id; time = ConvertTo-Iso $f.time }
+        if ($cache.Contains($f.id) -and $cache[$f.id].v -eq 4) { continue }
+        $info = [ordered]@{ v = 4; id = $f.id; time = ConvertTo-Iso $f.time }
         $txt = try { Read-CrashText $f.dir } catch { $null }
         if ($txt) { foreach ($k in $txt.Keys) { $info[$k] = $txt[$k] } }
         $dmp = Get-FirstEntry $f.dir '*.dmp' -File
         if ($dmp) { $d = try { Read-MiniDump $dmp } catch { $null }; if ($d) { $info.dump = $d } }
+        if ("$($info.message)" -match '(?i)Gpu Crash') { $info.events = @(Get-GpuEvents $f.time) }
         $cache[$f.id] = $info
         $dirty = $true
     }
+    $ids = @{}; foreach ($f in $all) { $ids[$f.id] = $true }
+    foreach ($k in @($cache.Keys)) { if (-not $ids.ContainsKey($k)) { $cache.Remove($k); $dirty = $true } }
     if ($dirty) { try { Write-JsonFile $cf $cache } catch { } }
     $s = Get-State
     $maps = Get-OwnerMaps $s
@@ -429,23 +532,71 @@ function Get-CrashList([int]$Max = 12) {
         if ($leaf -match '(?i)\.(dll|asi)$' -and $maps.leaf.ContainsKey($leaf)) { return $maps.leaf[$leaf] }
         $null
     }
-    $list = foreach ($f in $folders) {
-        $c = $cache[$f.id]
+    $acrAll = @(Get-AcrReports | Sort-Object time -Descending)
+    $used = @{}
+    $fwNames = @{}; foreach ($f in @(Get-Frameworks)) { $fwNames["$($f.name)"] = $true }
+    $acrRead = {
+        param($r)
+        $p = try { Read-AcrReport $r.path } catch { $null }
+        if (-not $p) { return $null }
+        $p.kindFile = $r.kind
+        $p.log = Get-RelGamePath $r.path
+        $p.running = @(foreach ($x in $p.running) { [ordered]@{ file = $x; mod = (& $own $x) } })
+        $p.hooks = @(foreach ($x in $p.hooks) { [ordered]@{ file = $x; mod = (& $own $x) } })
+        # "Likely culprit: ReWIRE" names a mod by its own name, or the prime suspect's file
+        $p.culprit = if ("$($p.verdict)" -match '(?i)culprit:\s*(.+)$') { $Matches[1].Trim() } else { $null }
+        $cm = if ($p.suspect) { & $own $p.suspect } else { $null }
+        if (-not $cm -and $p.culprit) { $cm = @($s.mods | Where-Object { $_.name -eq $p.culprit -or $_.name -like "$([WildcardPattern]::Escape($p.culprit)) *" } | ForEach-Object name)[0] }
+        $p.culpritMod = $cm
+        $p
+    }
+    $entry = {
+        param($c, $acr, $id, $time)
         $d = $c.dump
-        $sig = if ($d -and $d.module) { "$($d.module)+$($d.offset)" } else { $null }
-        $when = if ("$($c.world)" -match 'main_menu') { 'at the main menu' } elseif ("$($c.loadingSave)" -eq 'true') { 'while a save was loading' } elseif ($c.uptime -and $c.uptime -lt 90) { 'during startup' } else { 'during play' }
+        $sus = [ordered]@{}
+        $add = { param($m, $why, $str) if ($m -and -not $sus.Contains($m)) { $fw = $fwNames.ContainsKey($m); $sus[$m] = [ordered]@{ mod = $m; why = $(if ($fw) { "$why; it is a framework other mods run through, so this alone does not make it the cause" } else { $why }); strong = ($str -and -not $fw) } } }
+        $mm = if ($d -and $d.modulePath) { & $own $d.modulePath } else { $null }
+        & $add $mm "the crash happened inside its file $($d.module)" $true
+        if ($acr) {
+            & $add $acr.culpritMod "Advanced Crash Reporter names it: $($acr.verdict)" $true
+            foreach ($x in $acr.running) { & $add $x.mod "its code ($($x.file)) was running when it happened" $true }
+            foreach ($x in $acr.hooks) { & $add $x.mod "it hooks a game function on the crashed call path ($($x.file)); only a suspect if it passed on something bad" $false }
+        }
+        $stack = @(if ($d) { foreach ($x in @($d.stack)) { [ordered]@{ module = $x.module; offset = $x.offset; mod = (& $own $x.path); game = [bool](Get-RelGamePath $x.path) } } })
+        foreach ($x in $stack) { & $add $x.mod "its file $($x.module) was on the crashed thread's stack (a hint, not proof)" $false }
+        $up = if ($null -ne $c.uptime) { $c.uptime } elseif ($acr) { $acr.uptime } else { $null }
+        $kind = Get-CrashKind ([ordered]@{ message = $c.message; module = $(if ($d) { $d.module }); modulePath = $(if ($d) { $d.modulePath }); oom = $c.oom; moduleMod = $mm }) $acr ([bool]($acr -and @($acr.running | Where-Object { $_.mod }).Count))
+        # the loading stage says whether the world had finished loading (IsLoadingSavedSession is true for any session started from a save)
+        $when = if ("$($c.world)" -match 'main_menu') { 'at the main menu' } elseif ($c.stage -and "$($c.stage)" -ne 'Finished') { 'while loading' } elseif ($null -ne $up -and $up -lt 90) { 'during startup' } else { 'during play' }
         [ordered]@{
-            id = $f.id; time = $c.time; reason = $c.reason; expression = $c.expression; message = $c.message; uptime = $c.uptime; stage = $c.stage; world = $c.world; when = $when
-            gpu = $c.gpu; driver = $c.driver; oom = $c.oom; patch = $c.patch; signature = $sig
-            module = $(if ($d) { $d.module } else { $null }); offset = $(if ($d) { $d.offset } else { $null }); access = $(if ($d) { $d.access } else { $null }); target = $(if ($d) { $d.target } else { $null })
-            moduleMod = $(if ($d -and $d.modulePath) { & $own $d.modulePath } else { $null })
-            stack = @(if ($d) { foreach ($x in @($d.stack)) { [ordered]@{ module = $x.module; offset = $x.offset; mod = (& $own $x.path); game = [bool](Get-RelGamePath $x.path) } } })
+            id = $id; time = $time; kind = $kind; when = $when; uptime = $up; source = $(if ($c.Count) { 'game' } else { 'acr' })
+            reason = $c.reason; expression = $c.expression; message = $c.message; stage = $c.stage; world = $c.world
+            gpu = $c.gpu; driver = $c.driver; oom = $c.oom; patch = $c.patch; vramUsed = $c.vramUsed; vramTotal = $c.vramTotal; events = @(if ($c.events) { $c.events })
+            signature = $(if ($d -and $d.module) { "$($d.module)+$($d.offset)" } else { $null })
+            module = $(if ($d) { $d.module }); modulePath = $(if ($d) { $d.modulePath }); offset = $(if ($d) { $d.offset }); access = $(if ($d) { $d.access }); target = $(if ($d) { $d.target })
+            moduleMod = $mm; stack = $stack
             plugins = @(if ($d) { foreach ($p in @($d.modules)) { $o = & $own $p; if ($o) { [ordered]@{ file = [IO.Path]::GetFileName($p); mod = $o } } } })
-            same = 0
+            acr = $acr; suspects = @($sus.Values); same = 0; sameKind = 0
         }
     }
-    $list = @($list)
-    foreach ($c in $list) { if ($c.signature) { $c.same = @($list | Where-Object { $_.signature -eq $c.signature }).Count - 1 } }
+    $list = [Collections.Generic.List[object]]::new()
+    foreach ($f in $folders) {
+        $ar = $acrAll | Where-Object { $_.kind -eq 'crash' -and [Math]::Abs(($_.time - $f.time).TotalSeconds) -le 5 } | Select-Object -First 1
+        $acr = if ($ar) { $used[$ar.name] = $true; & $acrRead $ar } else { $null }
+        $list.Add((& $entry $cache[$f.id] $acr $f.id (ConvertTo-Iso $f.time)))
+    }
+    $since = (Get-Date).AddDays(-60)
+    foreach ($ar in $acrAll) {
+        if ($list.Count -ge $Max + 8) { break }
+        if ($used[$ar.name] -or $ar.time -lt $since) { continue }
+        $acr = & $acrRead $ar
+        if ($acr) { $list.Add((& $entry @{} $acr ('acr-' + [IO.Path]::GetFileNameWithoutExtension($ar.name)) (ConvertTo-Iso $ar.time))) }
+    }
+    $list = @($list | Sort-Object { $_.time } -Descending)
+    foreach ($c in $list) {
+        if ($c.signature) { $c.same = @($list | Where-Object { $_.signature -eq $c.signature }).Count - 1 }
+        $c.sameKind = @($list | Where-Object { $_.kind -eq $c.kind }).Count - 1
+    }
     $list
 }
 #endregion
@@ -507,7 +658,7 @@ function Read-CetSession([datetime]$Start, [datetime]$End) {
     $dir = Join-Path (Get-CpPaths).game 'bin\x64\plugins\cyber_engine_tweaks'
     $main = Join-Path $dir 'cyber_engine_tweaks.log'
     if (-not (Test-Path -LiteralPath $main)) { return $null }
-    $o = [ordered]@{ version = $null; ran = $false; loaded = @(); errors = @() }
+    $o = [ordered]@{ version = $null; ran = $false; done = $false; loaded = @(); errors = @() }
     $lines = Read-SharedLines $main
     for ($i = $lines.Count - 1; $i -ge 0; $i--) {
         if ($lines[$i] -match 'CET version (v[\w.\-]+)') {
@@ -534,6 +685,7 @@ function Read-CetSession([datetime]$Start, [datetime]$End) {
             $l = $sLines[$i]
             $t = Get-LineTime $l
             if ($t -and $t -gt $End.AddMinutes(1)) { break }
+            if ($l -match 'LuaVM: initialization finished') { $o.done = $true; continue }
             if ($l -match "Mod (.+?) loaded! \('(.+?)'\)") { $loaded.Add([IO.Path]::GetFileName($Matches[2].TrimEnd('\'))); $o.ran = $true; continue }
             if ($i -eq $from -and ([regex]::Matches($l, '\[\d{4}-\d{2}-\d{2} ')).Count -gt 1) { continue }
             if ($l -match $rx) {
@@ -661,6 +813,7 @@ function Get-LaunchReport {
         checked = (Get-Date).ToString('s'); game = $gameSt; none = (-not $sessions.Count); session = $null; history = @(); crashes = $crashes
         stages = @(); frameworks = [ordered]@{}; plugins = @(); scripts = $null; cet = $null; xl = $null; tweak = $null; input = $null
         mods = @(); issues = @(); untested = @(); steam = (Get-SteamLaunchOptions); logs = @()
+        acr = (Test-Path -LiteralPath (Join-Path $g 'bin\x64\plugins\AdvancedCrashReporter'))
     }
     $hist = for ($i = $sessions.Count - 1; $i -ge 0; $i--) {
         $x = $sessions[$i]
@@ -708,10 +861,14 @@ function Get-LaunchReport {
     $xlText = $null; $tweakText = $null
     $xlLoaded = [Collections.Generic.List[string]]::new()
     $inputDocs = [Collections.Generic.List[string]]::new()
+    $xlDone = $false; $twDone = $false; $inDone = $false
+    $twRead = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($lg in $plugLogs) {
         $folderMod = if ($lg.folder -and $maps.dir.ContainsKey("red4ext\plugins\$($lg.folder)")) { $maps.dir["red4ext\plugins\$($lg.folder)"] } else { $null }
-        if ($lg.folder -eq 'ArchiveXL') { foreach ($l in (Read-SharedLines $lg.path)) { if ($l -match 'Loading "(.+?)"') { $xlLoaded.Add($Matches[1]) } } }
-        if ($lg.folder -eq 'input_loader') { foreach ($l in (Read-SharedLines $lg.path)) { if ($l -match 'Loading document: (.+\.xml)\s*$') { $r = Get-RelGamePath ($Matches[1] -replace '/', '\'); if ($r) { $inputDocs.Add($r) } } } }
+        if ($lg.folder -eq 'ArchiveXL') { foreach ($l in (Read-SharedLines $lg.path)) { if ($l -match 'Loading "(.+?)"') { $xlLoaded.Add($Matches[1]) } elseif ($l -match 'All archive extensions loaded') { $xlDone = $true } } }
+        # TweakXL names every file it reads (relative to r6\tweaks) before importing them all
+        if ($lg.folder -eq 'TweakXL') { foreach ($l in (Read-SharedLines $lg.path)) { if ($l -match 'Reading "(.+?)"\.\.\.') { [void]$twRead.Add('r6\tweaks\' + ($Matches[1] -replace '/', '\')) } elseif ($l -match 'Importing tweaks') { $twDone = $true } } }
+        if ($lg.folder -eq 'input_loader') { foreach ($l in (Read-SharedLines $lg.path)) { if ($l -match 'Loading document: (.+\.xml)\s*$') { $r = Get-RelGamePath ($Matches[1] -replace '/', '\'); if ($r) { $inputDocs.Add($r) } } elseif ($l -match 'Merged input configs saved') { $inDone = $true } } }
         foreach ($p in $lg.problems) {
             $mod = $folderMod
             if ($lg.folder -eq 'ArchiveXL') {
@@ -776,6 +933,15 @@ function Get-LaunchReport {
 
     Set-KnownMessages $probs $start ($res.result -eq 'clean')
 
+    # a framework that has not logged its last loading step cannot vouch for what it has not listed yet
+    $done = @{ 'RED4ext' = ($null -ne $last.count); 'redscript' = [bool]($rs -and $rs.thisLaunch -and $rs.status -ne 'unknown'); 'Cyber Engine Tweaks' = [bool]($cet -and $cet.done); 'ArchiveXL' = $xlDone; 'TweakXL' = $twDone; 'Input Loader' = $inDone }
+    $present = @{ 'RED4ext' = $true; 'redscript' = [bool]$rsMod; 'Cyber Engine Tweaks' = [bool]($cet -and $cet.ran); 'ArchiveXL' = $fwv.Contains('ArchiveXL'); 'TweakXL' = $fwv.Contains('TweakXL')
+        'Input Loader' = ($fwv.Contains('Input Loader') -and [bool]@($s.mods | Where-Object { @($_.files) -like 'r6\input\*.xml' }).Count) }
+    $pending = @('RED4ext', 'redscript', 'Cyber Engine Tweaks', 'ArchiveXL', 'TweakXL', 'Input Loader' | Where-Object { $present[$_] -and -not $done[$_] })
+    # all of them finish within a minute of the start: past 3 minutes a missing step is final
+    $loading = $running -and $pending.Count -and ((Get-Date) - $start).TotalMinutes -lt 3
+    $rep.pending = $pending; $rep.settled = -not $loading
+
     # per-mod status
     $cetLoaded = [Collections.Generic.HashSet[string]]::new([string[]]@($(if ($cet) { $cet.loaded } else { @() })), [StringComparer]::OrdinalIgnoreCase)
     $xlSet = [Collections.Generic.HashSet[string]]::new([string[]]@($xlLoaded), [StringComparer]::OrdinalIgnoreCase)
@@ -783,7 +949,7 @@ function Get-LaunchReport {
     $docSet = [Collections.Generic.HashSet[string]]::new([string[]]@($inputDocs), [StringComparer]::OrdinalIgnoreCase)
     $untested = [Collections.Generic.List[string]]::new()
     $plugFail = [Collections.Generic.List[string]]::new()
-    $order = @{ error = 0; warn = 1; new = 2; ok = 3; assets = 4 }
+    $order = @{ error = 0; warn = 1; wait = 2; unchecked = 3; new = 4; ok = 5; assets = 6 }
     $modsOut = foreach ($m in $s.mods) {
         $files = @($m.files | Where-Object { $_ })
         $kinds = @(Get-ModKinds $files)
@@ -791,15 +957,18 @@ function Get-LaunchReport {
         $lvl = 'ok'
         $verified = $false
         $isNew = $false
+        $waitOn = [Collections.Generic.List[string]]::new()
         if ($m.installed) { try { $isNew = ([datetime]$m.installed) -gt $start } catch { } }
         $dlls = @($files | Where-Object { $_ -like 'red4ext\plugins\*.dll' })
         if ($dlls) {
             $hit = @($rep.plugins | Where-Object { $_.file -and $dlls -contains $_.file })
             if ($hit) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "RED4ext loaded $($hit[0].name) $($hit[0].version)" }) }
+            elseif (-not $isNew -and -not $done['RED4ext']) { $waitOn.Add('RED4ext') }
             elseif (-not $isNew -and $last.plugins.Count) { $lvl = 'error'; $plugFail.Add($m.name); $notes.Add([ordered]@{ level = 'error'; text = 'RED4ext did not load its plugin (.dll). It may need an update for this game version, or a requirement is missing.'; file = $dlls[0]; log = $r4log }) }
         }
         $reds = @($files | Where-Object { $_ -like 'r6\scripts\*.reds' })
-        if ($reds -and $rs -and $rs.thisLaunch) {
+        if ($reds -and -not $isNew -and -not $done['redscript'] -and $present['redscript']) { $waitOn.Add('redscript') }
+        elseif ($reds -and $rs -and $rs.thisLaunch) {
             $n = @($reds | Where-Object { $compiled.Contains($_) }).Count
             if ($rs.status -eq 'failed') { $lvl = 'error'; $notes.Add([ordered]@{ level = 'error'; text = 'Scripts failed to compile, so the game ran without any script mods.' }) }
             elseif ($n) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "redscript compiled $n script file$(if ($n -ne 1) { 's' })" }) }
@@ -809,14 +978,24 @@ function Get-LaunchReport {
         if ($cetDirs -and $cet -and $cet.ran) {
             $ok = @($cetDirs | Where-Object { $cetLoaded.Contains($_) })
             if ($ok) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "Cyber Engine Tweaks loaded it ($($ok -join ', '))" }) }
+            elseif (-not $isNew -and -not $done['Cyber Engine Tweaks']) { $waitOn.Add('Cyber Engine Tweaks') }
             elseif (-not $isNew -and $cetLoaded.Count) { if ($order['warn'] -lt $order[$lvl]) { $lvl = 'warn' }; $notes.Add([ordered]@{ level = 'warn'; text = 'Cyber Engine Tweaks did not report loading it.'; log = 'bin\x64\plugins\cyber_engine_tweaks\scripting.log' }) }
         }
         $xlAll = @($files | Where-Object { $_ -match '\.(xl|archivexl)$' })
         $xls = @($xlAll | ForEach-Object { [IO.Path]::GetFileName($_) })
-        if ($xls -and $xlSet.Count) {
+        if ($xls -and ($xlSet.Count -or $present['ArchiveXL'])) {
             $ok = @($xls | Where-Object { $xlSet.Contains($_) })
             if ($ok) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "ArchiveXL loaded $($ok.Count) rule file$(if ($ok.Count -ne 1) { 's' })" }) }
+            elseif (-not $isNew -and -not $done['ArchiveXL']) { if ($present['ArchiveXL']) { $waitOn.Add('ArchiveXL') } }
             elseif (-not $isNew -and ($xlAll | Where-Object { $_ -like 'archive\pc\mod\*' })) { if ($order['warn'] -lt $order[$lvl]) { $lvl = 'warn' }; $notes.Add([ordered]@{ level = 'warn'; text = 'ArchiveXL did not list its .xl file.' }) }
+        }
+        $tws = @($files | Where-Object { $_ -match '(?i)^r6\\tweaks\\.+\.(yaml|yml|tweak)$' })
+        if ($tws -and $present['TweakXL']) {
+            $n = @($tws | Where-Object { $twRead.Contains($_) }).Count
+            if ($n) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "TweakXL read $n tweak file$(if ($n -ne 1) { 's' })" }) }
+            elseif ($isNew) { }
+            elseif (-not $done['TweakXL']) { $waitOn.Add('TweakXL') }
+            elseif ($twRead.Count) { if ($order['warn'] -lt $order[$lvl]) { $lvl = 'warn' }; $notes.Add([ordered]@{ level = 'warn'; text = 'TweakXL did not read its tweak files, so its database edits were not applied.'; file = $tws[0] }) }
         }
         switch ($m.name) {
             'RED4ext' { if ($last.version) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "RED4ext $($last.version) started and loaded $($last.plugins.Count) plugins" }) } }
@@ -824,6 +1003,7 @@ function Get-LaunchReport {
             'redscript' { if ($rs -and $rs.thisLaunch -and $rs.status -eq 'ok') { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "The script compiler ran: $(@($rs.files).Count) files compiled" }) } }
         }
         $xmls = @($files | Where-Object { $_ -like 'r6\input\*.xml' })
+        if ($xmls -and -not $isNew -and -not $done['Input Loader'] -and $present['Input Loader']) { $waitOn.Add('Input Loader') }
         if ($xmls -and $docSet.Count) { $ok = @($xmls | Where-Object { $docSet.Contains($_) }); if ($ok) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = 'Input Loader loaded its key bindings' }) } }
         foreach ($p in @($probs | Where-Object { $_.mod -eq $m.name })) {
             # a message seen before in a clean launch, or a harmless one, is only noted; an explained one is at most worth a check
@@ -834,6 +1014,12 @@ function Get-LaunchReport {
             elseif ($pl -eq 'warn' -and $order['warn'] -lt $order[$lvl]) { $lvl = 'warn' }
         }
         if ($isNew) { $untested.Add($m.name); if ($lvl -eq 'ok') { $lvl = 'new' }; $notes.Insert(0, [ordered]@{ level = 'info'; text = 'Added after this launch, so it has not been tested yet.' }) }
+        elseif ($waitOn.Count) {
+            $who = $waitOn -join ', '
+            $why = if ($loading) { "Still loading: $who has not finished yet." } elseif ($running) { "Not checked: $who did not log that it finished loading." } else { "Not checked: the game stopped before $who finished loading." }
+            $notes.Insert(0, [ordered]@{ level = 'info'; text = $why })
+            if ($lvl -eq 'ok' -and -not $verified) { $lvl = $(if ($loading) { 'wait' } else { 'unchecked' }) }
+        }
         elseif ($lvl -eq 'ok' -and -not $verified) { $lvl = 'assets'; if (-not $notes.Count) { $notes.Add([ordered]@{ level = 'info'; text = $(if ($kinds -contains 'archive') { 'Assets: the game loads these itself without logging each file.' } else { 'Nothing in the logs mentions it (no log for this type of file).' }) }) } }
         [ordered]@{ name = $m.name; modId = $m.modId; kinds = $kinds; status = $lvl; notes = @($notes) }
     }
@@ -842,10 +1028,15 @@ function Get-LaunchReport {
 
     # suggestions, most important first
     $iss = [Collections.Generic.List[object]]::new()
+    $waitMods = @($rep.mods | Where-Object { $_.status -in 'wait', 'unchecked' }).Count
+    if ($loading) { $iss.Add([ordered]@{ level = 'info'; title = 'Mods are still loading'; detail = "$($pending -join ', ') $(if ($pending.Count -eq 1) { 'has' } else { 'have' }) not finished yet. This report updates by itself in a few seconds." }) }
+    elseif ($pending.Count -and $waitMods) { $iss.Add([ordered]@{ level = 'info'; title = "$waitMods mod$(if ($waitMods -ne 1) { 's' }) not checked"; detail = "$(if ($running) { "$($pending -join ', ') did not log that it finished loading" } else { "The game stopped before $($pending -join ', ') finished loading" }), so the mods only $(if ($pending.Count -eq 1) { 'it' } else { 'they' }) could confirm were not checked." }) }
     if ($res.result -eq 'crash' -and $crash) {
-        $who = if ($crash.moduleMod) { " The crash happened inside $($crash.module), which belongs to $($crash.moduleMod)." } elseif ($crash.module -and $crash.module -notmatch '^Cyberpunk2077\.exe$') { " The crash happened inside $($crash.module)." } else { ' It happened inside the game''s own code, which does not name a mod by itself.' }
-        $again = if ($crash.same -gt 0) { " This is the same crash spot as $($crash.same) earlier report$(if ($crash.same -ne 1) { 's' }), so it is likely to come back." } else { ' Earlier crash reports show a different spot.' }
-        $iss.Add([ordered]@{ level = 'bad'; title = "The game crashed $($crash.when) after $($crash.uptime) s"; detail = "$($crash.message)$who$again"; act = 'crash'; crash = $crash.id; mods = @(if ($crash.moduleMod) { $crash.moduleMod }) })
+        $kt = @{ gpu = 'a GPU crash'; gpufault = 'a GPU memory fault'; limit = 'the graphics object limit'; oom = 'out of memory'; mod = 'a crash in a mod'; overlay = 'a crash in an overlay or injector'; driver = 'a crash in the graphics driver'; windows = 'a crash in Windows code'; game = "a crash in the game's code"; unknown = 'a crash' }[$crash.kind]
+        $up = if ($crash.uptime -ge 120) { "$([Math]::Round($crash.uptime / 60)) min" } else { "$($crash.uptime) s" }
+        $who = if ($crash.acr -and $crash.acr.summary) { " $($crash.acr.summary)" } elseif ($crash.moduleMod) { " The crash happened inside $($crash.module), which belongs to $($crash.moduleMod)." } elseif ($crash.module -and $crash.module -notmatch '^Cyberpunk2077\.exe$') { " The crash happened inside $($crash.module)." } else { ' It happened inside the game''s own code, which does not name a mod by itself.' }
+        $again = if ($crash.sameKind -gt 0) { " $($crash.sameKind) other recent report$(if ($crash.sameKind -ne 1) { 's are' } else { ' is' }) the same kind." } else { '' }
+        $iss.Add([ordered]@{ level = 'bad'; title = "The game crashed $($crash.when) after ${up}: $kt"; detail = "$(if (-not $crash.acr) { $crash.message })$who$again".Trim(); act = 'crash'; crash = $crash.id; mods = @($crash.suspects | Where-Object { $_.strong } | ForEach-Object { $_.mod }) })
         if ($crash.oom -eq 'true') { $iss.Add([ordered]@{ level = 'bad'; title = 'The game ran out of memory'; detail = 'Close other programs, lower texture quality, or remove large texture mods.' }) }
     }
     elseif ($res.result -eq 'ended') { $iss.Add([ordered]@{ level = 'warn'; title = 'The game stopped without closing normally'; detail = 'No crash report was written. It may have been closed from Task Manager or crashed too hard to report.' }) }
@@ -875,19 +1066,21 @@ function Get-LaunchReport {
 
     # launch flow, in the order things happen
     $stg = [Collections.Generic.List[object]]::new()
+    $wst = { param($k) if ($loading) { 'run' } else { 'warn' } }
+    $wtx = { param($k, $what) if ($loading) { "Still $what" } elseif ($running) { "Did not log that it finished $what" } else { "The game stopped before it finished $what" } }
     $stg.Add([ordered]@{ key = 'start'; title = 'Game started'; status = 'ok'; detail = "Version $($last.product) at $($start.ToString('HH:mm, d MMM'))" })
     $pluginMods = @($s.mods | Where-Object { @($_.files) -like 'red4ext\plugins\*.dll' }).Count
     $plugErr = $plugFail.Count
-    $stg.Add([ordered]@{ key = 'red4ext'; title = 'RED4ext loaded native plugins'; status = $(if (-not $last.version) { 'skip' } elseif ($plugErr) { 'bad' } elseif (@($probs | Where-Object { $_.source -eq 'RED4ext' -and -not $_.known }).Count) { 'warn' } else { 'ok' }); detail = "$($last.plugins.Count) plugin$(if ($last.plugins.Count -ne 1) { 's' }) loaded$(if ($pluginMods) { " ($pluginMods installed with plugins)" })$(if ($plugErr) { ", $plugErr failed" })" })
+    $stg.Add([ordered]@{ key = 'red4ext'; title = 'RED4ext loaded native plugins'; status = $(if (-not $last.version) { 'skip' } elseif ($pending -contains 'RED4ext') { & $wst } elseif ($plugErr) { 'bad' } elseif (@($probs | Where-Object { $_.source -eq 'RED4ext' -and -not $_.known }).Count) { 'warn' } else { 'ok' }); detail = "$(if ($pending -contains 'RED4ext') { "$(& $wtx 'RED4ext' 'loading plugins'), " })$($last.plugins.Count) plugin$(if ($last.plugins.Count -ne 1) { 's' }) loaded$(if ($pluginMods) { " ($pluginMods installed with plugins)" })$(if ($plugErr) { ", $plugErr failed" })" })
     $cetErr = @($probs | Where-Object { $_.source -eq 'Cyber Engine Tweaks' -and -not $_.known }).Count
-    $stg.Add([ordered]@{ key = 'cet'; title = 'Cyber Engine Tweaks loaded Lua mods'; status = $(if (-not $cet -or -not $cet.ran) { 'skip' } elseif ($cetErr) { 'warn' } else { 'ok' }); detail = $(if ($cet -and $cet.ran) { "$(@($cet.loaded).Count) mods loaded$(if ($cetErr) { ", $cetErr error line$(if ($cetErr -ne 1) { 's' })" })" } else { 'Not seen in this launch' }) })
+    $stg.Add([ordered]@{ key = 'cet'; title = 'Cyber Engine Tweaks loaded Lua mods'; status = $(if (-not $cet -or -not $cet.ran) { 'skip' } elseif ($pending -contains 'Cyber Engine Tweaks') { & $wst } elseif ($cetErr) { 'warn' } else { 'ok' }); detail = $(if ($cet -and $cet.ran) { "$(if ($pending -contains 'Cyber Engine Tweaks') { "$(& $wtx 'CET' 'starting'), " })$(@($cet.loaded).Count) mods loaded$(if ($cetErr) { ", $cetErr error line$(if ($cetErr -ne 1) { 's' })" })" } else { 'Not seen in this launch' }) })
     $rsErr = @($probs | Where-Object { $_.source -eq 'redscript' -and $_.level -eq 'error' }).Count
-    $stg.Add([ordered]@{ key = 'scripts'; title = 'redscript compiled script mods'; status = $(if (-not $rs -or -not $rs.thisLaunch) { 'skip' } elseif ($rs.status -eq 'failed' -or $last.scc -eq 'failed') { 'bad' } elseif (@($probs | Where-Object { $_.source -eq 'redscript' -and -not $_.known }).Count) { 'warn' } else { 'ok' }); detail = $(if ($rs -and $rs.thisLaunch) { "$(@($rs.files).Count) files$(if ($rs.status -eq 'ok') { ', compiled fine' } elseif ($rsErr) { ", $rsErr error$(if ($rsErr -ne 1) { 's' })" })$(if (@($rs.warnings).Count) { ", $(@($rs.warnings).Count) warning$(if (@($rs.warnings).Count -ne 1) { 's' })" })" } else { 'No compile log from this launch' }) })
+    $stg.Add([ordered]@{ key = 'scripts'; title = 'redscript compiled script mods'; status = $(if ($pending -contains 'redscript') { & $wst } elseif (-not $rs -or -not $rs.thisLaunch) { 'skip' } elseif ($rs.status -eq 'failed' -or $last.scc -eq 'failed') { 'bad' } elseif (@($probs | Where-Object { $_.source -eq 'redscript' -and -not $_.known }).Count) { 'warn' } else { 'ok' }); detail = $(if ($rs -and $rs.thisLaunch) { "$(@($rs.files).Count) files$(if ($rs.status -eq 'ok') { ', compiled fine' } elseif ($rsErr) { ", $rsErr error$(if ($rsErr -ne 1) { 's' })" })$(if (@($rs.warnings).Count) { ", $(@($rs.warnings).Count) warning$(if (@($rs.warnings).Count -ne 1) { 's' })" })" } elseif ($pending -contains 'redscript') { & $wtx 'redscript' 'compiling' } else { 'No compile log from this launch' }) })
     $twBad = @($probs | Where-Object { $_.source -eq 'TweakXL' -and -not ($_.note -like 'Harmless*') -and -not $_.known })
-    $stg.Add([ordered]@{ key = 'tweaks'; title = 'TweakXL applied database edits'; status = $(if (-not $fwv.Contains('TweakXL')) { 'skip' } elseif (@($twBad | Where-Object level -EQ 'error').Count) { 'warn' } else { 'ok' }); detail = $(if ($twBad.Count) { "$($twBad.Count) message$(if ($twBad.Count -ne 1) { 's' }) to check" } else { 'No problems' }) })
+    $stg.Add([ordered]@{ key = 'tweaks'; title = 'TweakXL applied database edits'; status = $(if (-not $fwv.Contains('TweakXL')) { 'skip' } elseif ($pending -contains 'TweakXL') { & $wst } elseif (@($twBad | Where-Object level -EQ 'error').Count) { 'warn' } else { 'ok' }); detail = $(if ($pending -contains 'TweakXL') { "$(& $wtx 'TweakXL' 'reading tweaks'), $($twRead.Count) files so far" } else { "$($twRead.Count) tweak file$(if ($twRead.Count -ne 1) { 's' }) read, $(if ($twBad.Count) { "$($twBad.Count) message$(if ($twBad.Count -ne 1) { 's' }) to check" } else { 'no problems' })" }) })
     $xlBad = @($probs | Where-Object { $_.source -eq 'ArchiveXL' -and -not ($_.note -like 'Harmless*') -and -not $_.known })
     $modArch = @(Get-ChildItem -LiteralPath (Join-Path $g 'archive\pc\mod') -Filter *.archive -File -ErrorAction SilentlyContinue).Count
-    $stg.Add([ordered]@{ key = 'archives'; title = 'Game loaded asset mods (ArchiveXL added its rules)'; status = $(if ($xlBad.Count) { 'warn' } else { 'ok' }); detail = "$modArch .archive files in archive\pc\mod, $($xlLoaded.Count) ArchiveXL rule files$(if ($xlBad.Count) { ", $($xlBad.Count) to check" })" })
+    $stg.Add([ordered]@{ key = 'archives'; title = 'Game loaded asset mods (ArchiveXL added its rules)'; status = $(if ($pending -contains 'ArchiveXL') { & $wst } elseif ($xlBad.Count) { 'warn' } else { 'ok' }); detail = "$(if ($pending -contains 'ArchiveXL') { "$(& $wtx 'ArchiveXL' 'loading its rules'), " })$modArch .archive files in archive\pc\mod, $($xlLoaded.Count) ArchiveXL rule files$(if ($xlBad.Count) { ", $($xlBad.Count) to check" })" })
     $endTitle = switch ($res.result) { 'clean' { 'Closed normally' } 'crash' { 'Crashed' } 'running' { 'Still running' } default { 'Stopped without a normal exit' } }
     $endDetail = switch ($res.result) {
         'clean' { "After $([Math]::Round($res.seconds / 60, 1)) min" }

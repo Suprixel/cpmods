@@ -572,13 +572,17 @@ code { padding: 1px 5px; border-radius: 5px; background: var(--raised); color: v
 .kv b.mono { font: 12px "Cascadia Mono", Consolas, monospace; }
 .kv em { color: var(--text3); font-style: normal; white-space: nowrap; }
 .kv .link-btn { margin-left: auto; }
-.lb-launch { display: flex; align-items: flex-start; gap: 10px; margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--raised); color: var(--text2); font-size: 13px; }
-.lb-launch svg { width: 16px; height: 16px; margin-top: 2px; flex: none; color: var(--text3); }
-.lb-launch.ok svg { color: var(--ok); } .lb-launch.error svg { color: var(--bad); } .lb-launch.warn svg { color: var(--warn); } .lb-launch.new svg { color: var(--info); }
-.lb-launch b { color: var(--text); }
-.lb-issues { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
-.lb-issue { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); color: var(--text); font-size: 12.5px; text-align: left; cursor: pointer; }
-.lb-issue:hover { background: var(--hover); }
+/* a mod at a glance: one line per question */
+.glance { display: flex; flex-direction: column; margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); overflow: hidden; }
+.gl-row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; font-size: 13px; }
+.gl-row + .gl-row { border-top: 1px solid var(--line); }
+.gl-ic svg { display: block; width: 16px; height: 16px; color: var(--text3); }
+.gl-row.ok .gl-ic svg { color: var(--ok); } .gl-row.warn .gl-ic svg { color: var(--warn); } .gl-row.bad .gl-ic svg { color: var(--bad); } .gl-row.info .gl-ic svg { color: var(--info); }
+.gl-k { flex: none; width: 88px; color: var(--text3); font-size: 12px; }
+.gl-v { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.gl-v b { color: var(--text); font-weight: 600; }
+.gl-v span { color: var(--text3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.gl-row .btn { flex: none; }
 
 /* game page */
 .launch-hero { display: flex; align-items: center; gap: 14px; padding: 16px; border-bottom: 1px solid var(--line); border-radius: var(--r) var(--r) 0 0; }
@@ -970,3 +974,55 @@ input.hex-in { width: 100px; font: 13px "Cascadia Mono", Consolas, monospace; }
 
 /* profiles pane: name field for saving the mods on now */
 .prof-new input { flex: 1; min-width: 200px; height: 32px; }
+/* crash reports: pattern summary, groups, suspects */
+.crash-pattern { display: flex; flex-direction: column; gap: 4px; padding: 12px 16px; border-bottom: 1px solid var(--line); color: var(--text2); font-size: 12.5px; line-height: 1.5; }
+.crash-pattern b { color: var(--text); font-size: 13px; }
+.crash-pattern .mchips { margin-top: 4px; }
+.lg-head { display: flex; align-items: center; gap: 8px; padding: 10px 16px 6px; color: var(--text3); font-size: 11.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; }
+.lg-head .n { min-width: 20px; padding: 0 7px; border-radius: 9px; background: var(--hover); color: var(--text2); font-size: 11px; line-height: 18px; text-align: center; letter-spacing: 0; }
+.list-group + .list-group { border-top: 1px solid var(--line); }
+.suspect { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
+.suspect + .suspect { margin-top: 8px; }
+.suspect-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+.verdict { margin: 0 0 8px; color: var(--text); font-weight: 650; }
+.verdict.dim { color: var(--text2); font-weight: 600; }
+.small-p { margin: 0 0 8px; font-size: 13px; line-height: 1.55; }
+.mono-p { font: 11.5px "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
+details.tech > summary { color: var(--text3); font-size: 12px; font-weight: 650; letter-spacing: .07em; text-transform: uppercase; cursor: pointer; }
+details.tech[open] > summary { margin-bottom: 10px; }
+/* compatibility: tools, what-it-means boxes, compact rows */
+.compat-tools { margin: 14px 0 4px; }
+.compat-tools .searchbar { flex: 1 1 200px; max-width: 320px; }
+.kind-help { display: grid; gap: 4px; margin: 4px 0 10px; padding: 10px 13px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--text2); font-size: 12.5px; line-height: 1.55; }
+.kind-help p { margin: 0; }
+.kind-help b { color: var(--text); }
+.risk-group > summary .pill { letter-spacing: 0; text-transform: none; }
+.issue-mods { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.compact-rows .li { border-left: 3px solid var(--line2); }
+.compact-rows .li.medium { border-left-color: var(--warn); } .compact-rows .li.high { border-left-color: var(--bad); }
+.compact-rows .li-title .link-btn.t { padding: 0; font-weight: 600; color: var(--text); text-align: left; }
+.compact-rows .li-title .link-btn.t:hover { text-decoration: underline; }
+
+/* modders */
+.au-link { color: inherit; text-align: left; }
+.au-link:hover { color: var(--info); }
+.row-by { color: var(--text3); }
+.au-head { display: flex; align-items: center; gap: 14px; }
+.au-av { display: grid; place-items: center; flex: none; width: 64px; height: 64px; border-radius: 50%; object-fit: cover; background: var(--hover); color: var(--text2); font-size: 24px; font-weight: 700; }
+.au-id { flex: 1; min-width: 0; }
+.au-id h2 { margin: 0 0 4px; }
+.au-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+.au-tools + .au-tools { margin-top: 8px; }
+.au-tools .searchbar { flex: 1 1 180px; }
+#au-list { margin-top: 12px; }
+.au-row { align-items: flex-start; }
+.au-thumb { flex: none; width: 72px; height: 44px; border-radius: 6px; object-fit: cover; background: var(--hover); }
+.au-sum { display: -webkit-box; margin-top: 3px; overflow: hidden; color: var(--text2); font-size: 12.5px; font-weight: 400; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.mdr-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
+.mdr-label { margin-right: 4px; color: var(--text3); font-size: 11.5px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; }
+.mdr { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px 0 4px; border: 1px solid var(--line2); border-radius: 16px; background: var(--surface); color: var(--text); font-size: 12.5px; cursor: pointer; }
+.mdr:hover { border-color: var(--accent-line); background: var(--hover); }
+.mdr-av { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; object-fit: cover; background: var(--hover); color: var(--text2); font-size: 11px; font-weight: 700; }
+.mdr-n { color: var(--text3); font-size: 11.5px; }
+.lg-size { margin-left: auto; color: var(--text3); font-weight: 500; letter-spacing: 0; text-transform: none; }
+.lg-head .link-btn { font-weight: 500; letter-spacing: 0; text-transform: none; }

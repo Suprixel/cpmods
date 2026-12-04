@@ -199,6 +199,7 @@ try {
                 if ($pending) { $shared.winFallback = $true } else { Write-Note "Built-in window stopped: $($shared.winFail)" }
             }
             if ($shared.winFallback) { $shared.winFallback = $false; Write-Note "Built-in window unavailable ($($shared.winFail)); opening the browser instead"; Open-CpWindow $Port -Browser }
+            if ($shared.winNote) { Write-Note $shared.winNote; $shared.winNote = $null }
             if ($shared.winFocus) { $shared.winFocus = $false; try { Add-CpFgType; [void][CpFg]::Focus([IntPtr][long]$shared.winHwnd) } catch { } }
             while ($shared.urls.Count) { $u = "$($shared.urls[0])"; $shared.urls.RemoveAt(0); try { Open-CpLink $u } catch { } }
             Update-GameLean

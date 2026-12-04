@@ -59,13 +59,25 @@ try {
     [void](Js 'document.querySelectorAll("details.risk-group").forEach(d => d.open = true)')
     Check (Yes '/ModF wins, your choice/.test([...document.querySelectorAll(".issue")].find(x => /ModF and ModE/.test(x.innerText)).innerText)') 'page: a settled overlap shows the choice'
     # a group you opened stays open: after an app state change (a mod turned off) and after Mark as fine redraws the page
-    $grp = 'document.querySelector("details[data-grp=\"Intended overlaps and your choices\"]")'
+    $grp = 'document.querySelector("details[data-grp=\"Settled\"]")'
     [void](Js "fetch('/api/action', { method: 'POST', headers: { 'X-Cp-Token': window.CP_TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'disable', name: 'ModF' }) })")
     Check (Yes "!!(document.querySelector('.toast') && [...document.querySelectorAll('.toast')].some(t => /Disable ModF/.test(t.innerText)))" 15000) 'state change: the job finished (toast)'
     Check (Yes "$grp && $grp.open") 'compat: the opened group is still open after a state change'
     [void](Js '[...document.querySelectorAll("[data-act=compat-ignore]")].find(b => /Mark as fine/.test(b.innerText)).click()')
     Check (Yes "[...document.querySelectorAll('.toast')].some(t => /Marked as fine/.test(t.innerText)) && $grp && $grp.open") 'compat: still open after Mark as fine redraws the page'
     Shot 'ui-compat-page.jpg'
+    Check (Yes '/What it means/i.test(document.getElementById("cp-body").innerText) && /How to fix it/i.test(document.getElementById("cp-body").innerText)') 'page: each problem type says what it means and how to fix it'
+    Check ($acts -match 'Turn off ModE' -and $acts -match 'Turn off ModA') "page: a turn-off for each side of an overlap"
+    [void](Click '[data-act=compat-group][data-v=mod]')
+    Check (Yes '!!document.querySelector("#cp-body details[data-grp=\"mod:ModA\"]") && !!document.querySelector("#cp-body details[data-grp=\"mod:ModE\"]")') 'page: grouped by mod'
+    # the high-risk requirement was marked as fine above, so Medium holds the one script clash
+    [void](Click '[data-act=compat-risk][data-v=medium]')
+    Check (Yes '[...document.querySelectorAll("#cp-body details:not([data-grp=Settled]) .issue")].length === 2 && /replace the same script function/.test(document.getElementById("cp-body").textContent) && !/change the same game assets/.test(document.querySelector("#cp-body details:not([data-grp=Settled])").textContent)') 'page: Medium shows only the medium finding (once under each of its two mods)'
+    [void](Click '[data-act=compat-risk][data-v=all]'); [void](Click '[data-act=compat-group][data-v=kind]')
+    [void](Js '(() => { const i = document.getElementById("cp-q"); i.value = "ModF"; i.dispatchEvent(new Event("input", { bubbles: true })); })()')
+    Check (Yes '[...document.querySelectorAll("#cp-body details:not([data-grp=Settled]) .issue")].length === 1 && /replace the same script function/.test(document.getElementById("cp-body").textContent)') 'page: the search keeps only findings about ModF'
+    [void](Js '(() => { const i = document.getElementById("cp-q"); i.value = ""; i.dispatchEvent(new Event("input", { bubbles: true })); })()')
+    [void](WaitJs '[...document.querySelectorAll("#cp-body .issue")].some(x => /ModE and ModA/.test(x.textContent))')
     [void](Js '[...document.querySelectorAll("[data-act=lo-win]")].find(b => /Let ModE win/.test(b.innerText)).click()')
     Check (Yes '[...document.querySelectorAll(".toast")].some(t => /ModE wins, as you chose/.test(t.innerText) && /already loads first/.test(t.innerText))') 'choose the current winner: toast says nothing was renamed'
     $lo = Get-Content "$Sb\state\loadorder.json" -Raw | ConvertFrom-Json -AsHashtable

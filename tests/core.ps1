@@ -591,6 +591,40 @@ try {
     Sync-CpMouse $sh
     Check ((Test-CpShouldExit $sx) -and $fake.cur -eq 1) 'T35 profile back: it may leave'
 
+    Write-Host '--- T39: launch report while frameworks still load: no false "did not load"; the verdict comes once they finish'
+    $zP = New-TestMod 'ModPl' @{ 'red4ext\plugins\ModPl\ModPl.dll' = 'dll' }
+    $zT = New-TestMod 'ModT' @{ 'r6\tweaks\ModT\t.yaml' = 'a: 1' }
+    $zU = New-TestMod 'ModU' @{ 'r6\tweaks\ModU\u.yaml' = 'b: 2' }
+    foreach ($z in $zP, $zT, $zU) { Install-ModArchive $z (& $meta ([IO.Path]::GetFileNameWithoutExtension($z))) | Out-Null }
+    # T19's CET log would make CET look mid-start
+    Remove-Item "$g\bin\x64\plugins\cyber_engine_tweaks\cyber_engine_tweaks.log" -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 1100
+    $t0 = Get-Date; $ts = { param($s) $t0.AddSeconds($s).ToString('yyyy-MM-dd HH:mm:ss.fff') }
+    New-Item -ItemType Directory -Force "$g\red4ext\logs", "$g\red4ext\plugins\TweakXL" | Out-Null
+    $r4 = "$g\red4ext\logs\red4ext-$($t0.ToString('yyyy-MM-dd-HH-mm-ss')).log"
+    Set-Content $r4 @("[$(& $ts 0)] [info    ] [ 1] [RED4ext] RED4ext (v1.31.1) is initializing...", "[$(& $ts 0)] [info    ] [ 1] [RED4ext] Product version: 2.50")
+    # the game "runs": Get-GameState reads the processes through this module function
+    & (Get-Module cpmods) { $script:FakeRun = $true; function script:Get-GameProcesses { if ($script:FakeRun) { [pscustomobject]@{ ProcessName = 'Cyberpunk2077' } } else { @() } } }
+    $stOf = { param($r, $n) ($r.mods | Where-Object name -EQ $n).status }
+    $r = Get-LaunchReport
+    Check ($r.settled -eq $false -and $r.pending -contains 'RED4ext' -and (& $stOf $r 'ModPl') -eq 'wait') "T39 RED4ext still loading plugins: the plugin mod waits, no error ($(& $stOf $r 'ModPl'))"
+    Check ([bool]($r.issues | Where-Object title -EQ 'Mods are still loading')) 'T39 the report says it is still filling in'
+    Add-Content $r4 "[$(& $ts 1)] [info    ] [ 1] [RED4ext] Loading plugin from '$g\red4ext\plugins\TweakXL\TweakXL.dll'..."
+    Add-Content $r4 "[$(& $ts 1)] [info    ] [ 1] [RED4ext] TweakXL (version: 1.12.2, author(s): psiberx) has been loaded"
+    Add-Content $r4 "[$(& $ts 2)] [info    ] [ 1] [RED4ext] 1 plugin(s) loaded"
+    $tw = "$g\red4ext\plugins\TweakXL\TweakXL-$($t0.AddSeconds(1).ToString('yyyy-MM-dd-HH-mm-ss')).log"
+    Set-Content $tw @("[$(& $ts 1)] [1] [info] TweakXL 1.12.2 is starting...", "[$(& $ts 5)] [2] [info] Reading `"ModT\t.yaml`"...")
+    $r = Get-LaunchReport
+    Check ((& $stOf $r 'ModPl') -eq 'error') "T39 RED4ext finished without its plugin: now a real error ($(& $stOf $r 'ModPl'))"
+    Check ((& $stOf $r 'ModT') -eq 'ok' -and (& $stOf $r 'ModU') -eq 'wait' -and $r.pending -contains 'TweakXL') "T39 TweakXL read one tweak file and is still reading ($(& $stOf $r 'ModT')/$(& $stOf $r 'ModU'))"
+    Add-Content $tw "[$(& $ts 6)] [2] [info] Importing tweaks..."
+    $r = Get-LaunchReport
+    Check ((& $stOf $r 'ModU') -eq 'warn' -and $r.settled) "T39 TweakXL done without reading it: worth a check ($(& $stOf $r 'ModU'), still loading: $($r.pending -join ', '))"
+    Set-Content $tw @("[$(& $ts 1)] [1] [info] TweakXL 1.12.2 is starting...")
+    & (Get-Module cpmods) { $script:FakeRun = $false }
+    $r = Get-LaunchReport
+    Check ((& $stOf $r 'ModT') -eq 'unchecked' -and $r.settled -and [bool]($r.issues | Where-Object title -Match 'not checked')) "T39 the game stopped before TweakXL finished: not checked, not a problem ($(& $stOf $r 'ModT'))"
+
     Write-Host '--- T33: the server refuses requests without the token, from another host or another web page'
     Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'server.ps1') $Sb; Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'ui') $Sb -Recurse
     $env:CPMODS_NOLAUNCH = '1'
