@@ -323,7 +323,9 @@ function Get-LaunchCached($Shared, [switch]$Fresh) {
     $mt = if (Test-Path -LiteralPath $sf) { (Get-Item -LiteralPath $sf).LastWriteTimeUtc.Ticks } else { 0 }
     $key = "$($brief.log)|$($brief.end)|$($brief.lastCrash)|$($brief.running)|$mt"
     $c = $Shared.cache['launch']
-    if (-not $Fresh -and $c -and $c.k -eq $key -and ([datetime]::UtcNow - $c.t).TotalSeconds -lt 300) { return $c.v }
+    $age = if ($c) { ([datetime]::UtcNow - $c.t).TotalSeconds } else { 1e9 }
+    # while frameworks are still loading (first minutes of a launch) it is rebuilt every few seconds
+    if (-not $Fresh -and $c -and $c.k -eq $key -and $age -lt 300 -and ($c.v.settled -ne $false -or $age -lt 6)) { return $c.v }
     $v = Get-LaunchReport
     $Shared.cache['launch'] = @{ k = $key; t = [datetime]::UtcNow; v = $v }
     $v
