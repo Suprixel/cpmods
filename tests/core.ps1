@@ -679,6 +679,41 @@ try {
     $hid = Hide-UserName "C:\Users\Bob Smith\AppData\a.dll | ""C:\\Users\\bob\\AppData"" | c:/users/BOB/Documents | D:\Users\SUPRIX~1\Temp | E:\SteamLibrary\steamapps"
     Check ($hid -eq "%USERPROFILE%\AppData\a.dll | ""%USERPROFILE%\\AppData"" | %USERPROFILE%/Documents | %USERPROFILE%\Temp | E:\SteamLibrary\steamapps") "T42 every user folder path masked, other paths kept ($hid)"
 
+    Write-Host '--- T45: a crash dump is read (mapped, not loaded), and a new crash folder shows up in the cached list'
+    # minimal minidump: module list (one module) and an exception (write access violation inside it)
+    $md = [byte[]]::new(600)
+    $put32 = { param($o, $v) [BitConverter]::GetBytes([uint32]$v).CopyTo($md, $o) }; $put64 = { param($o, $v) [BitConverter]::GetBytes([uint64]$v).CopyTo($md, $o) }
+    [Text.Encoding]::ASCII.GetBytes('MDMP').CopyTo($md, 0); & $put32 8 2; & $put32 12 32
+    & $put32 32 4; & $put32 40 56; & $put32 44 6; & $put32 52 200
+    & $put32 56 1; & $put64 60 0x10000; & $put32 68 0x1000; & $put32 80 168
+    $nm = [Text.Encoding]::Unicode.GetBytes('C:\x\mod.dll'); & $put32 168 $nm.Length; $nm.CopyTo($md, 172)
+    & $put32 200 7; & $put32 208 3221225477; & $put64 224 0x10500; & $put32 232 2; & $put64 240 1; & $put64 248 0xDEAD; & $put32 364 380
+    $lad = $env:LOCALAPPDATA; $env:LOCALAPPDATA = Join-Path $Sb 'lad'
+    try {
+        $rq = Join-Path $env:LOCALAPPDATA 'REDEngine\ReportQueue'
+        New-Item -ItemType Directory -Force "$rq\Cyberpunk2077-20261201-120000-1-1" | Out-Null
+        [IO.File]::WriteAllBytes("$rq\Cyberpunk2077-20261201-120000-1-1\Cyberpunk2077.dmp", $md)
+        $c1 = @(Get-CrashList)
+        Check ($c1.Count -eq 1 -and $c1[0].module -eq 'mod.dll' -and $c1[0].offset -eq '0x500' -and $c1[0].access -eq 'write' -and $c1[0].target -eq '0xDEAD' -and $c1[0].signature -eq 'mod.dll+0x500') "T45 dump read: $($c1[0].signature) $($c1[0].access) $($c1[0].target)"
+        Copy-Item "$rq\Cyberpunk2077-20261201-120000-1-1" "$rq\Cyberpunk2077-20261201-130000-2-2" -Recurse
+        $c2 = @(Get-CrashList)
+        Check ($c2.Count -eq 2 -and $c2[0].id -like '*130000*' -and $c2[0].same -eq 1) "T45 a new crash is not hidden by the cached list ($($c2.Count))"
+    }
+    finally { $env:LOCALAPPDATA = $lad }
+
+    Write-Host '--- T46: archives sharing assets: counted per pair, archives of the same mod left out'
+    $rdar = { param([string]$Path, [uint64[]]$Hashes)
+        $ms = [IO.MemoryStream]::new(); $w = [IO.BinaryWriter]::new($ms)
+        $w.Write([Text.Encoding]::ASCII.GetBytes('RDAR')); $w.Write([uint32]12); $w.Write([uint64]40); $w.Write([byte[]]::new(40))
+        $w.Write([uint32]$Hashes.Count); $w.Write([uint64]0)
+        foreach ($h in $Hashes) { $w.Write($h); $w.Write([byte[]]::new(48)) }
+        $w.Flush(); [IO.File]::WriteAllBytes($Path, $ms.ToArray()); $w.Dispose() }
+    $rd = Join-Path $Sb 'rdar'; New-Item -ItemType Directory -Force $rd | Out-Null
+    & $rdar "$rd\a.archive" @(1, 2, 3); & $rdar "$rd\b.archive" @(2, 3, 4); & $rdar "$rd\c.archive" @(3)
+    Add-CpRdarType
+    $ovr = [CpRdar]::Overlaps([string[]]@("$rd\a.archive", "$rd\b.archive", "$rd\c.archive"), [string[]]@('a.archive', 'b.archive', 'c.archive'), [string[]]@('ModA', 'ModB', 'moda'))
+    Check ($ovr.Assets -eq 4 -and $ovr.Counts.Count -eq 2 -and $ovr.Counts['a.archive|b.archive'] -eq 2 -and $ovr.Counts['b.archive|c.archive'] -eq 1 -and (@($ovr.Samples['a.archive|b.archive']) -join ',') -eq '2,3') "T46 pairs: $(@($ovr.Counts.Keys | ForEach-Object { "$_=$($ovr.Counts[$_])" }) -join ' '), assets $($ovr.Assets)"
+
     Write-Host '--- T33: the server refuses requests without the token, from another host or another web page'
     Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'server.ps1') $Sb; Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'ui') $Sb -Recurse
     $env:CPMODS_NOLAUNCH = '1'
