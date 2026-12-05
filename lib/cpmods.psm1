@@ -1,7 +1,7 @@
 # cpmods core: game state, tracked install/remove, frameworks, Nexus API
 $ErrorActionPreference = 'Stop'
 
-$script:AppVersion = '1.15.3'
+$script:AppVersion = '1.16.0'
 # App: the program files. Root: the data (config, state, downloads, backups). They share a folder in a git or older copy
 # (config.json beside the program); an installed copy keeps data in %LOCALAPPDATA%\cpmods, so an update can swap the app folder whole
 $script:App = Split-Path -Parent $PSScriptRoot
@@ -62,6 +62,12 @@ function Write-JsonFile([string]$Path, $Obj) {
         try { [IO.File]::Move($tmp, $Path, $true); return }
         catch { if ($i -ge 40) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; throw }; Start-Sleep -Milliseconds 50 }
     }
+}
+
+function Write-TextAtomic([string]$Path, [string]$Text) {
+    $tmp = '{0}.{1}.{2}.tmp' -f $Path, $PID, [Threading.Thread]::CurrentThread.ManagedThreadId
+    [IO.File]::WriteAllText($tmp, $Text, [Text.UTF8Encoding]::new($false))
+    [IO.File]::Move($tmp, $Path, $true)
 }
 
 # Cross-process lock shared by CLI, nxm handler and server jobs
@@ -1937,13 +1943,20 @@ function Test-CpCanUpdate { $script:App -ne $script:Root -and -not (Test-Path -L
 function Test-NewerVersion([string]$A, [string]$B) { $x = $null; $y = $null; [version]::TryParse($A, [ref]$x) -and [version]::TryParse($B, [ref]$y) -and $x -gt $y }
 
 # the latest release: version, notes, the app zip and its SHA-256 (GitHub's own digest). A copy that cannot update asks GitHub nothing
+# GitHub dates come back from JSON as [datetime] (or text): the day as yyyy-MM-dd, which the page reads the same everywhere
+function ConvertTo-DayText($D) { try { ([datetime]$D).ToString('yyyy-MM-dd') } catch { '' } }
 function Get-CpUpdate {
-    $u = [ordered]@{ current = $script:AppVersion; can = (Test-CpCanUpdate); latest = $null; newer = $false; notes = ''; page = "https://github.com/$($script:Repo)/releases"; zip = $null; sha256 = $null }
+    $u = [ordered]@{ current = $script:AppVersion; can = (Test-CpCanUpdate); latest = $null; newer = $false; notes = ''; page = "https://github.com/$($script:Repo)/releases"; zip = $null; sha256 = $null; date = $null; history = @() }
     if (-not $u.can) { return $u }
     $r = Invoke-RestMethod "https://api.github.com/repos/$($script:Repo)/releases/latest" -Headers @{ 'User-Agent' = 'cpmods' } -TimeoutSec 20
     $a = @($r.assets | Where-Object { $_.name -like 'cpmods-*.zip' }) | Select-Object -First 1
-    $u.latest = "$($r.tag_name)".TrimStart('v'); $u.notes = "$($r.body)"; $u.page = "$($r.html_url)"
+    $u.latest = "$($r.tag_name)".TrimStart('v'); $u.notes = "$($r.body)"; $u.page = "$($r.html_url)"; $u.date = ConvertTo-DayText $r.published_at
     $u.newer = [bool]($a -and (Test-NewerVersion $u.latest $script:AppVersion))
+    # the notes of every version between this one and the latest, for the update window (newest first)
+    if ($u.newer) {
+        $all = try { @(Invoke-RestMethod "https://api.github.com/repos/$($script:Repo)/releases?per_page=20" -Headers @{ 'User-Agent' = 'cpmods' } -TimeoutSec 20) } catch { @() }
+        $u.history = @($all | Where-Object { -not $_.draft -and -not $_.prerelease } | ForEach-Object { $v = "$($_.tag_name)".TrimStart('v'); if ((Test-NewerVersion $v $script:AppVersion) -and -not (Test-NewerVersion $v $u.latest)) { [ordered]@{ v = $v; date = ConvertTo-DayText $_.published_at; notes = "$($_.body)" } } } | Select-Object -First 10)
+    }
     if ($a) { $u.zip = "$($a.browser_download_url)"; if ("$($a.digest)" -match '^sha256:([0-9a-f]{64})$') { $u.sha256 = $Matches[1] } }
     $u
 }

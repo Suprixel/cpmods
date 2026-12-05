@@ -257,8 +257,9 @@ function Get-SaveBackups {
             if ($i -is [Collections.IDictionary]) { $i.id = $_.Name; $i }
         })
 }
-# -Names: these save folders; otherwise the $Count newest. -NoPrune: keep every older copy (a restore reads one of them)
-function Backup-Saves([string]$Reason, [string]$SavesDir, [string[]]$Names, [int]$Count = 12, [switch]$NoPrune) {
+# -Names: these save folders; otherwise the $Count newest. -NoPrune: keep every older copy (a restore reads one of them).
+# -Kind protect: a copy of the playthroughs marked "copy before every launch", pruned apart from the others (-Sig: what it holds)
+function Backup-Saves([string]$Reason, [string]$SavesDir, [string[]]$Names, [int]$Count = 12, [switch]$NoPrune, [string]$Kind, [string]$Sig, [string[]]$Pts) {
     if (-not $SavesDir) { $SavesDir = (Get-GameLocations).saves }
     if (-not (Test-Path -LiteralPath $SavesDir)) { throw "No save folder at $SavesDir" }
     $all = @(Get-ChildItem -LiteralPath $SavesDir -Directory | ForEach-Object { $d = Join-Path $_.FullName 'sav.dat'; if (Test-Path -LiteralPath $d) { Add-Member -InputObject $_ -NotePropertyName SavedAt -NotePropertyValue (Get-Item -LiteralPath $d).LastWriteTime -PassThru } } | Sort-Object SavedAt -Descending)
@@ -289,10 +290,18 @@ function Backup-Saves([string]$Reason, [string]$SavesDir, [string[]]$Names, [int
         # only a copy of the newest saves stands for the setup; a few picked saves must not make the next automatic copy look done
         sig = $(if ($Names) { $null } else { Get-SetupSig (Get-SetupItems (Get-State)) })
     }
+    if ($Kind) { $info.kind = $Kind; $info.psig = $Sig; $info.pts = @($Pts) }
     Write-JsonFile (Join-Path $dest 'info.json') $info
-    # oldest copies beyond the limit go (cpmods' own copies only)
-    $keep = [Math]::Max(1, [int](Get-CpSettings).saveKeep)
-    if (-not $NoPrune) { foreach ($old in @(Get-ChildItem -LiteralPath $root -Directory | Sort-Object Name -Descending | Select-Object -Skip $keep)) { Remove-Item -LiteralPath $old.FullName -Recurse -Force } }
+    # oldest copies beyond the limit go (cpmods' own copies only); copies of protected playthroughs keep their own 10
+    $mine = $Kind -eq 'protect'
+    $keep = if ($mine) { 10 } else { [Math]::Max(1, [int](Get-CpSettings).saveKeep) }
+    if (-not $NoPrune) {
+        # a copy without its info file yet is still being written by another job (left alone for an hour)
+        $same = @(Get-ChildItem -LiteralPath $root -Directory | Sort-Object Name -Descending | Where-Object {
+                $i = try { Read-JsonFile (Join-Path $_.FullName 'info.json') } catch { $null }
+                if ($i -isnot [Collections.IDictionary]) { -not $mine -and $_.LastWriteTime -lt (Get-Date).AddHours(-1) } else { ($i.kind -eq 'protect') -eq $mine } })
+        foreach ($old in @($same | Select-Object -Skip $keep)) { Remove-Item -LiteralPath $old.FullName -Recurse -Force }
+    }
     Write-Note "Backed up $($saves.Count) saves ($Reason)"
     $info.id = $id
     $info
@@ -344,6 +353,50 @@ function Remove-SaveBackup([string]$Id) {
     Assert-SafetyId $Id
     $p = Join-Path (Get-SavesBackupDir) $Id
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
+}
+
+# every save with what its metadata file says (level, life path, play time, playthrough), for the saves browser
+function Get-SaveList([string]$SavesDir) {
+    if (-not $SavesDir) { $SavesDir = (Get-GameLocations).saves }
+    if (-not [IO.Directory]::Exists($SavesDir)) { return @() }
+    @(foreach ($d in [IO.Directory]::GetDirectories($SavesDir)) {
+            $sav = [IO.FileInfo]::new((Join-Path $d 'sav.dat'))
+            if (-not $sav.Exists) { continue }
+            $md = $null
+            $mf = @([IO.Directory]::GetFiles($d, 'metadata.*.json'))[0]
+            if ($mf) { try { $md = ([IO.File]::ReadAllText($mf) | ConvertFrom-Json).Data.metadata } catch { } }
+            $name = [IO.Path]::GetFileName($d)
+            [ordered]@{
+                name = $name; kind = $(if ($name -match '^([A-Za-z]+?)(Save)?-?\d*$') { $Matches[1] } else { 'Other' }); time = $sav.LastWriteTime.ToString('s'); size = $sav.Length
+                pic = [IO.File]::Exists((Join-Path $d 'screenshot.png')); pt = "$($md.playthroughID)"; level = $md.level; cred = $md.streetCred; life = "$($md.lifePath)"
+                body = "$($md.bodyGender)"; play = $md.playTime; patch = "$($md.buildPatch)"; diff = "$($md.difficulty)"; modded = [bool]$md.isModded; pnr = [bool]$md.isPointOfNoReturn
+            }
+        })
+}
+# names and "copy before every launch" per playthrough, in state\playthroughs.json
+function Get-PlaythroughFile { Join-Path (Get-CpPaths).state 'playthroughs.json' }
+function Get-Playthroughs { $f = Get-PlaythroughFile; $p = if (Test-Path -LiteralPath $f) { try { Read-JsonFile $f } catch { $null } }; if ($p -is [Collections.IDictionary]) { $p } else { [ordered]@{} } }
+function Set-Playthrough([string]$Id, [string]$Label, [bool]$Protect) {
+    if ($Id -notmatch '^[0-9a-fA-F]{1,32}$') { throw 'Unknown playthrough' }
+    $l = "$Label".Trim() -replace '[\x00-\x1f]', ''
+    if ($l.Length -gt 40) { $l = $l.Substring(0, 40) }
+    $all = Get-Playthroughs
+    if (-not $l -and -not $Protect) { $all.Remove($Id) } else { $all[$Id] = [ordered]@{ label = $l; protect = $Protect } }
+    Write-JsonFile (Get-PlaythroughFile) $all
+    $all
+}
+# the saves of protected playthroughs, copied before a launch when they changed since their last copy
+function Invoke-ProtectedSaveBackup([string]$SavesDir) {
+    $pts = Get-Playthroughs
+    $ids = @($pts.Keys | Where-Object { $pts[$_].protect })
+    if (-not $ids) { return $null }
+    $list = @(Get-SaveList $SavesDir | Where-Object { $ids -contains $_.pt } | Sort-Object { $_.name })
+    if (-not $list) { return $null }
+    $sig = (@($list | ForEach-Object { "$($_.name)|$($_.time)|$($_.size)" }) -join "`n")
+    $last = @(Get-SaveBackups | Where-Object { $_.kind -eq 'protect' }) | Select-Object -First 1
+    if ($last -and "$($last.psig)" -eq $sig) { return $null }
+    $who = (@($ids | ForEach-Object { "$($pts[$_].label)" } | Where-Object { $_ }) -join ', ')
+    Backup-Saves "Before a launch$(if ($who) { ": $who" })" $SavesDir @($list | ForEach-Object { $_.name }) -Kind 'protect' -Sig $sig -Pts @($list | ForEach-Object { $_.pt } | Select-Object -Unique)
 }
 #endregion
 
@@ -397,6 +450,103 @@ function Get-ModSettingsFiles {
         if ($fi -and (& $edited $fi $own[$k])) { & $add ([IO.Path]::GetRelativePath($g, $fi.FullName)) $own[$k] $true }
     }
     @($out.Values)
+}
+
+# ---------- settings editor: a mod's text config files, checked before saving ----------
+$script:EditExt = '.json', '.ini', '.toml', '.yaml', '.yml', '.xml', '.cfg', '.conf'
+# its own config files and the ones it wrote next to itself (CET mod and RED4ext plugin folders); not other mods' files
+function Get-ModEditFiles([string]$Name) {
+    $s = Get-State
+    $m = @($s.mods | Where-Object { $_.name -eq $Name })[0]
+    if (-not $m) { throw "$Name is not installed, or it is turned off" }
+    $g = (Get-CpPaths).game
+    $others = @{}
+    foreach ($o in $s.mods) { if ($o.name -ne $Name) { foreach ($f in @($o.files)) { $others["$f".ToLower()] = $true } } }
+    $inst = try { [datetime]$m.installed } catch { [datetime]::MinValue }
+    $out = [ordered]@{}
+    $add = {
+        param([string]$rel, [bool]$own)
+        $k = $rel.ToLower()
+        if ($out.Contains($k) -or $others[$k] -or $script:EditExt -notcontains [IO.Path]::GetExtension($rel).ToLower()) { return }
+        $fi = [IO.FileInfo]::new((Join-Path $g $rel))
+        if (-not $fi.Exists -or $fi.Length -gt 1MB) { return }
+        $out[$k] = [ordered]@{ path = $rel; size = $fi.Length; time = $fi.LastWriteTime.ToString('s'); own = $own; edited = $own -and $fi.LastWriteTime -gt $inst.AddMinutes(1) }
+    }
+    foreach ($f in @($m.files)) { & $add "$f" $true }
+    $roots = @{}
+    foreach ($f in @($m.files)) { if ("$f" -match '^(bin\\x64\\plugins\\cyber_engine_tweaks\\mods\\[^\\]+|red4ext\\plugins\\[^\\]+)\\') { $roots[$Matches[1]] = $true } }
+    foreach ($r in $roots.Keys) {
+        $full = Join-Path $g $r
+        if (-not [IO.Directory]::Exists($full)) { continue }
+        foreach ($fi in Get-ChildItem -LiteralPath $full -Recurse -File -ErrorAction SilentlyContinue) {
+            $rel = [IO.Path]::GetRelativePath($g, $fi.FullName)
+            if ($rel -notmatch '\\(logs?|cache)\\') { & $add $rel $false }
+        }
+    }
+    @($out.Values | Sort-Object { -not $_.own }, { $_.path })
+}
+# the full path of one of those files: anything else (another mod's file, ..\, a .dll) is refused
+function Resolve-ModEditFile([string]$Name, [string]$Path) {
+    $f = @(Get-ModEditFiles $Name | Where-Object { $_.path -ieq ("$Path" -replace '/', '\') })[0]
+    if (-not $f) { throw 'That file cannot be edited here' }
+    [pscustomobject]@{ full = Join-Path (Get-CpPaths).game $f.path; rel = $f.path; own = $f.own }
+}
+function Get-EditUndoFile([string]$Name, [string]$Rel) { Join-Path (Get-SafetyDir 'edits') (Join-Path (Get-SafeName $Name) $Rel) }
+# the file as the mod's download has it, or $null (not from an archive, download deleted, file written by the mod itself)
+function Get-ModFileDefault([string]$Name, [string]$Rel) {
+    $m = @((Get-State).mods | Where-Object { $_.name -eq $Name })[0]
+    if (-not $m -or -not $m.archive -or -not [IO.File]::Exists("$($m.archive)")) { return $null }
+    $want = $Rel.ToLower()
+    $hits = @(Get-ArchiveFileList "$($m.archive)" | Where-Object { -not $_.dir } | ForEach-Object { $p = "$($_.path)" -replace '/', '\'; $l = $p.ToLower(); if ($l -eq $want -or $l.EndsWith("\$want")) { $p } })
+    if (-not $hits) { return $null }
+    $pick = @($hits | Where-Object { $m.sub -and $_.StartsWith("$($m.sub)", [StringComparison]::OrdinalIgnoreCase) })[0]
+    if (-not $pick) { $pick = @($hits | Sort-Object Length)[0] }
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('cpmods-def-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $z = Get-7z
+        if ($z) { [void](& $z x -y -p -spd "-o$tmp" -- "$($m.archive)" $pick 2>&1) }
+        else {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zf = [IO.Compression.ZipFile]::OpenRead("$($m.archive)")
+            try { $e = @($zf.Entries | Where-Object { ($_.FullName -replace '/', '\') -eq $pick })[0]; if ($e) { [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName((Join-Path $tmp $pick))); [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $tmp $pick)) } }
+            finally { $zf.Dispose() }
+        }
+        $f = Join-Path $tmp $pick
+        if ([IO.File]::Exists($f)) { [IO.File]::ReadAllText($f) } else { $null }
+    }
+    finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+function Read-ModEditFile([string]$Name, [string]$Path) {
+    $f = Resolve-ModEditFile $Name $Path
+    $m = @((Get-State).mods | Where-Object { $_.name -eq $Name })[0]
+    [ordered]@{ path = $f.rel; text = [IO.File]::ReadAllText($f.full); own = $f.own; undo = [IO.File]::Exists((Get-EditUndoFile $Name $f.rel)); reset = [bool]($f.own -and $m.archive -and [IO.File]::Exists("$($m.archive)")) }
+}
+# a strict check for the formats .NET reads (JSON, XML); the page checks the others as you type
+function Test-EditText([string]$Rel, [string]$Text) {
+    $ext = [IO.Path]::GetExtension($Rel).ToLower()
+    try {
+        if ($ext -eq '.json') { ([Text.Json.JsonDocument]::Parse($Text)).Dispose() }
+        elseif ($ext -eq '.xml') { [Xml.XmlDocument]::new().LoadXml($Text) }
+    }
+    catch { $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }; return $e.Message }
+    $null
+}
+# writes the new text with the old file's encoding mark and line ends; the old text is kept for one undo
+function Save-ModEditFile([string]$Name, [string]$Path, [string]$Text, [switch]$Force, [switch]$Undo) {
+    $f = Resolve-ModEditFile $Name $Path
+    $uf = Get-EditUndoFile $Name $f.rel
+    if ($Undo) { if (-not [IO.File]::Exists($uf)) { throw 'There is no earlier version to put back' }; $Text = [IO.File]::ReadAllText($uf) }
+    if (-not $Force) { $bad = Test-EditText $f.rel $Text; if ($bad) { throw "Not saved: the file is not valid ($bad)" } }
+    $old = [IO.File]::ReadAllBytes($f.full)
+    $bom = $old.Length -ge 3 -and $old[0] -eq 0xEF -and $old[1] -eq 0xBB -and $old[2] -eq 0xBF
+    $crlf = [Text.Encoding]::UTF8.GetString($old).Contains("`r`n")
+    $Text = $Text -replace "`r`n", "`n"
+    if ($crlf) { $Text = $Text -replace "`n", "`r`n" }
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($uf))
+    [IO.File]::WriteAllBytes($uf, $old)
+    [IO.File]::WriteAllText($f.full, $Text, [Text.UTF8Encoding]::new($bom))
+    Write-Note "Edited $($f.rel) ($Name)$(if ($Undo) { ': put back the previous version' })"
+    Read-ModEditFile $Name $f.rel
 }
 
 function Backup-ModSettings([string]$Kind = 'manual', [string]$Reason = '') {
