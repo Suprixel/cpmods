@@ -54,7 +54,13 @@
   const LSORTS = [['name', 'Name A-Z'], ['-name', 'Name Z-A'], ['new', 'Recently added'], ['old', 'Oldest first'], ['size', 'Largest first'], ['files', 'Most files'], ['type', 'Type']];
   const DSORTS = [['new', 'Newest first'], ['old', 'Oldest first'], ['size', 'Largest first'], ['small', 'Smallest first'], ['name', 'Name A-Z']];
   const RISK = { high: ['bad', 'High risk'], medium: ['warn', 'Medium risk'], low: ['muted', 'Low risk'], ok: ['ok', 'Intended'] };
-  const FOLDERS = [['game', 'Game folder', 'Everything the game installs; mods go in sub-folders.'], ['mods', 'Asset mods', 'archive\\pc\\mod'], ['scripts', 'Script mods', 'r6\\scripts'], ['cet', 'Lua mods (CET)', 'bin\\x64\\plugins\\cyber_engine_tweaks\\mods'], ['red4ext', 'Native plugins', 'red4ext\\plugins'], ['tweaks', 'Tweaks', 'r6\\tweaks'], ['logs', 'Mod logs', 'red4ext\\logs: what plugins wrote at launch'], ['crashes', 'Crash reports', 'What the game saves when it crashes'], ['saves', 'Save games', 'Your saves; back them up before big changes'], ['config', 'Game settings', 'Graphics and control settings of the game'], ['downloads', 'cpmods downloads', 'Archives kept so mods can be turned off and on']];
+  // the Game page's folder rows: [group, [key, name, icon, colour, what it holds]]; paths and what is in them come from /api/folders
+  const FOLDERS = [
+    ['Where mods go', [['mods', 'Asset mods', 'box', 'k-assets', 'Models, textures and game data'], ['scripts', 'Script mods', 'code', 'k-script', 'redscript, compiled at each launch'], ['cet', 'Lua mods', 'term', 'k-cet', 'Run by Cyber Engine Tweaks'],
+      ['red4ext', 'Native plugins', 'plug', 'k-plugin', 'Loaded by RED4ext; need updates after patches'], ['tweaks', 'Database tweaks', 'db', 'k-tweak', 'Applied by TweakXL']]],
+    ['Game and cpmods', [['game', 'Game folder', 'game', 'k-fw', 'Everything the game installs'], ['saves', 'Save games', 'save', 'k-input', 'Your saves; cpmods copies them before changed launches'], ['config', 'Game settings', 'gear', 'k-config', 'Graphics and control settings'],
+      ['logs', 'Mod logs', 'file', 'k-docs', 'What plugins wrote at launch'], ['crashes', 'Crash reports', 'bug', 'k-crash', 'Saved by the game when it crashes'], ['downloads', 'cpmods downloads', 'downloads', 'k-xl', 'Kept so mods can be turned off, on and back']]],
+  ];
 
   const ICONS = {
     discover: '<circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2.2 4.8-4.8 2.2 2.2-4.8z"/>',
@@ -1192,8 +1198,9 @@
       cr.length ? `<span class="pill bad" title="${h(cr.map(i => i.title).join('\n'))}&#10;Details on the Compatibility page.">May crash</span>` : '',
       lb ? `<span class="pill ${lb === 'error' ? 'bad' : 'warn'}" title="Details on the Reports page">${lb === 'error' ? 'Problem' : 'Check'} on last launch</span>` : '', crashSuspect(m.name) ? '<span class="pill bad" title="Named as a suspect in a recent crash report (Reports, Crashes)">Crash suspect</span>' : '',
       up ? (queued ? `<span class="pill info" title="Waiting in the download queue">v${h(up.version)} queued</span>` : `<span class="pill warn">v${h(up.version)} available</span>`) : '', fwu ? `<span class="pill warn">${h(fwu.latest)} available</span>` : '', m.broken ? '<span class="pill bad">Incomplete install</span>' : ''].join('');
+    const updView = S.lib.filter === 'upd' && up && !queued, chg = updView && arr(up.changes).length ? changesHtml(up.changes, chgOpen(m.name) ? 0 : 4, m.name) : '';
     const sub = [(m.kinds || []).length ? `<span class="kchips">${kindChips(m.kinds)}</span>` : '', x && x.u ? `${SRC_LABEL[src]}, by <button class="link-btn au-link" data-act="open-author" data-id="${+x.u}" title="All mods by ${h(x.n)}">${h(x.a || x.n)}</button>` : SRC_LABEL[src], m.on ? (m.installed ? 'added ' + fmtDate(m.installed) : '') : 'off since ' + fmtDate(m.disabledAt),
-      m.fileCount != null ? plural(m.fileCount, 'file') + (m.size ? ' &middot; ' + fmtSize(m.size) : '') : ''].filter(Boolean).map(x => `<span>${x}</span>`).join('');
+      m.fileCount != null ? plural(m.fileCount, 'file') + (m.size ? ' &middot; ' + fmtSize(m.size) : '') : '', updView && !chg ? 'no changelog from the author' : ''].filter(Boolean).map(x => `<span>${x}</span>`).join('');
     const sw = m.fw ? '<span class="switch" title="Frameworks stay on; other mods need them"><input type="checkbox" checked disabled><span></span></span>'
       : `<label class="switch" title="${m.on ? 'On: click to disable (files are set aside, not deleted)' : 'Off: click to enable'}"><input type="checkbox" data-toggle="${h(m.name)}"${m.on ? ' checked' : ''} aria-label="${m.on ? 'Disable' : 'Enable'} ${h(m.name)}"><span></span></label>`;
     const pick = S.lib.filter === 'upd' && ((up && !queued) || fwu) ? `<label class="check-row" style="flex:none" title="Include in the batch update"><input type="checkbox" class="check" data-usel="${h(m.name)}"${S.lib.updSel[m.name] === false ? '' : ' checked'} aria-label="Update ${h(m.name)}"></label>` : '';
@@ -1201,7 +1208,7 @@
       + (fwu ? '<button class="btn sm primary" data-act="fw-sync">Update</button>' : '')
       + `<button class="icon-btn" data-act="row-menu" data-name="${h(m.name)}" title="More actions" aria-label="More actions for ${h(m.name)}">${ic('more')}</button>`;
     const sel = m.modId ? 'mod:' + (+m.modId) : 'files:' + m.name;
-    return `<div class="li lib-row click${m.on ? '' : ' off'}${selKey() === sel ? ' selected' : ''}" data-act="lib-open" data-name="${h(m.name)}" data-sel="${h(sel)}" tabindex="0" title="Show details and files">${pick}${sw}<div class="li-main"><div class="li-title"><span class="t">${h(m.name)}</span>${m.version ? `<span class="ver">${h(m.version)}</span>` : ''}${pills}</div><div class="li-sub">${sub}</div></div><div class="li-acts">${acts}</div></div>`;
+    return `<div class="li lib-row click${m.on ? '' : ' off'}${chg ? ' has-chg' : ''}${selKey() === sel ? ' selected' : ''}" data-act="lib-open" data-name="${h(m.name)}" data-sel="${h(sel)}" tabindex="0" title="Show details and files">${pick}${sw}<div class="li-main"><div class="li-title"><span class="t">${h(m.name)}</span>${m.version ? `<span class="ver">${h(m.version)}</span>` : ''}${pills}</div><div class="li-sub">${sub}</div>${chg}</div><div class="li-acts">${acts}</div></div>`;
   }
   async function ensureCompat(force) {
     if (S.lib.compatStale) force = true;
@@ -1266,7 +1273,7 @@
       const ids = [...new Set(nexus.map(m => +m.modId))], files = {};
       for (let i = 0; i < ids.length; i += 20) {
         const chunk = ids.slice(i, i + 20);
-        const d = await gql('{ ' + chunk.map(id => `m${id}: modFiles(modId: ${id}, gameId: 3333) { fileId name version category date }`).join(' ') + ' }');
+        const d = await gql('{ ' + chunk.map(id => `m${id}: modFiles(modId: ${id}, gameId: 3333) { fileId name version category date changelogText }`).join(' ') + ' }');
         chunk.forEach(id => { files[id] = d['m' + id] || []; });
       }
       const ups = {};
@@ -1276,7 +1283,7 @@
         const curName = norm((cur && cur.name) || m.fileName || '');
         let best = live.filter(f => curName && norm(f.name) === curName).sort((a, b) => b.date - a.date)[0];
         if (!best && cur && !LIVE.includes(cur.category)) { const mains = live.filter(f => f.category === 'MAIN'); if (mains.length === 1) best = mains[0]; }
-        if (best) ups[m.name] = best;
+        if (best) ups[m.name] = Object.assign({}, best, { changes: changesBetween(list, cur, best) });
       }
       S.lib.updates = ups; S.lib.updSel = {};
       try { S.lib.fw = (await api('/api/fwupdates')).items || []; } catch (e) { S.lib.fw = []; }
@@ -1294,6 +1301,31 @@
     else if (S.page === 'library') pageLibrary($('#page'));
     else if (S.page === 'reports') renderReportsBody();
   }
+  // what changed from the installed file to the update: the authors' changelog of each version in between (many mods have none).
+  // Only files of the same name count, so an optional file's own version numbers do not mix in
+  function changesBetween(files, cur, to) {
+    const same = f => +f.fileId === +to.fileId || [to, cur].some(x => x && norm(x.name) === norm(f.name)), seen = new Set(), out = [];
+    files.filter(f => same(f) && f.date <= to.date && (cur ? f.date > cur.date : +f.fileId === +to.fileId)).sort((a, b) => b.date - a.date).forEach(f => {
+      const v = String(f.version || '').trim(), lines = arr(f.changelogText).flatMap(x => String(x).split(/<br\s*\/?>|\r?\n/i)).map(x => decode(x.replace(/<[^>]+>/g, '')).trim()).filter(Boolean);
+      if (!lines.length || seen.has(v)) return;
+      seen.add(v); out.push({ v, date: f.date, lines });
+    });
+    return out;
+  }
+  // newest version first; with headings ("Fixes") when the author lists items with dashes; a lone link is the release notes
+  function changesHtml(list, max, key) {
+    const BUL = /^[-*•]\s*/;
+    const item = (l, heads) => /^https?:\/\/\S+$/.test(l) ? `<li><a href="${h(l)}">Release notes</a></li>` : heads && !BUL.test(l) ? `<li class="h">${h(l)}</li>` : `<li>${h(l.replace(BUL, ''))}</li>`;
+    let left = max || Infinity, cut = false;
+    const blocks = list.map(c => {
+      if (left <= 0) { cut = true; return ''; }
+      const heads = c.lines.some(l => BUL.test(l)), lines = c.lines.slice(0, left);
+      cut = cut || lines.length < c.lines.length; left -= lines.length;
+      return `<div class="chg-v"><b>${c.v ? h(/^v/i.test(c.v) ? c.v : 'v' + c.v) : 'This update'}</b><span>${h(fmtDate(c.date))}</span></div><ul>${lines.map(l => item(l, heads)).join('')}</ul>`;
+    }).join('');
+    return `<div class="chg"><div class="chg-head">What's new</div>${blocks}${cut ? `<button class="link-btn small chg-more" data-act="chg-more" data-k="${h(key)}">Show all changes</button>` : ''}</div>`;
+  }
+  const chgOpen = k => !!(S.chgAll && S.chgAll.has(k));
   // the Library checks by itself in the background: at most every 30 minutes, never while the game runs
   function autoCheckUpdates() {
     const g = S.st && S.st.game;
@@ -1639,11 +1671,11 @@
     const H = runs.reduce((s, r) => s + r.h, 0), C = runs.reduce((s, r) => s + r.cr.length, 0);
     // mods on in exactly the same launches cannot be told apart: one group
     const groups = new Map();
-    runs.forEach(r => r.on.forEach(n => {
+    for (const n of new Set(runs.flatMap(r => [...r.on]))) {
       const sig = runs.map(x => x.on.has(n) ? 1 : 0).join('');
       if (!groups.has(sig)) groups.set(sig, []);
-      if (!groups.get(sig).includes(n)) groups.get(sig).push(n);
-    }));
+      groups.get(sig).push(n);
+    }
     const cmp = [];
     for (const [sig, mods] of groups) {
       let hOn = 0, cOn = 0;
@@ -1653,6 +1685,8 @@
       if (hOff < 0.5 || hOn < 0.5) continue;
       cmp.push({ mods: mods.sort((x, y) => x.localeCompare(y)), hOn, cOn, hOff, cOff, p: binomTail(C, cOn, hOn / H), ratio: cOff ? (cOn / hOn) / (cOff / hOff) : Infinity });
     }
+    // every group is a separate test, and among many one passes by luck: each chance is multiplied by their number (Bonferroni)
+    cmp.forEach(g => { g.p = Math.min(1, g.p * cmp.length); });
     const named = {};
     runs.forEach(r => r.cr.forEach(c => arr(c.strong).forEach(m => { named[m] = (named[m] || 0) + 1; })));
     return { runs: runs.length, H, C, first: runs.length ? runs[0].a : null, vanilla: runs.filter(r => r.vanilla && r.cr.length), named,
@@ -1742,6 +1776,8 @@
     if (patchName(s.patchFor) === v || S.patchTried === v) return;
     S.patchTried = v;
     api('/api/patch', { op: 'detect' }).then(r => {
+      // the mod check compares against the new release day
+      S.lib.compatStale = true;
       if (r && r.patchPrev && patchName(r.patchFor) === v) toast(`Cyberpunk updated to ${v}`, 'Mods with code may need an update: see the Game page.', 'warn', 10000);
       refreshState();
     }).catch(() => { });
@@ -1772,10 +1808,11 @@
     const O = S.overlays;
     if (!O || (O.loading && !O.items)) return '<p class="dim small gm-note"><span class="spin"></span> Looking for overlays and injectors...</p>';
     if (O.error) return `<div class="err">${h(O.error)}</div>`;
-    const items = O.items || [], where = x => x.where === 'running' ? ['info', 'running now'] : x.where === 'windows' ? ['muted', 'Windows setting'] : ['muted', 'in the game folder'];
-    return (items.length ? `<div class="ov-list">${items.map(x => `<div class="ov-row ${x.level === 'warn' ? 'warn' : 'info'}"><span class="gl-ic">${ic(x.level === 'warn' ? 'alert' : 'info')}</span><div class="ov-main"><div class="ov-title"><b>${h(x.name)}</b><span class="pill ${where(x)[0]}">${where(x)[1]}</span>${x.mod ? `<span class="dim small">from ${h(x.mod)}</span>` : ''}</div><span>${h(x.what)}</span><em>${h(x.fix)}</em>${x.file ? `<code class="ov-file">${h(x.file)}</code>` : ''}</div></div>`).join('')}</div>`
-      : `<p class="gm-ok">${ic('check')}Nothing found: no overlay running now and no injector in the game folder.</p>`)
-      + `<div class="toolbar gm-acts-row"><span class="dim small">${items.length ? 'Usually fine. When the game crashes at launch or has GPU crashes, rule them out one at a time.' : ''}</span><span class="spacer"></span><button class="btn sm ghost" data-act="overlays-check">${ic('refresh')}Check again</button></div>`;
+    const items = O.items || [], open = S.compatOpen || {}, where = x => x.where === 'running' ? ['info', 'running now'] : x.where === 'windows' ? ['muted', 'Windows setting'] : ['muted', 'in the game folder'];
+    if (!items.length) return `<p class="gm-ok">${ic('check')}Nothing found: no overlay running now and no injector in the game folder.</p>`;
+    return `<p class="dim small ov-hint">Usually fine. If the game crashes at launch or has GPU crashes, open one to see what to try.</p><div class="ov-list">${items.map(x => `<details class="ov-row ${x.level === 'warn' ? 'warn' : 'info'}" data-grp="ov:${h(x.id)}"${open['ov:' + x.id] ? ' open' : ''}>
+      <summary><span class="gl-ic">${ic(x.level === 'warn' ? 'alert' : 'info')}</span><b>${h(x.name)}</b><span class="pill ${where(x)[0]}">${where(x)[1]}</span><span class="chev">${ic('fwd')}</span></summary>
+      <div class="ov-more"><span>${h(x.what)}</span><span><b>What to try:</b> ${h(x.fix)}</span>${x.file ? `<code class="ov-file">${h(x.file)}</code>` : ''}${x.mod ? `<span class="dim small">Installed by ${h(x.mod)}</span>` : ''}</div></details>`).join('')}</div>`;
   }
   async function loadOverlays() {
     S.overlays = Object.assign(S.overlays || {}, { loading: true });
@@ -1783,6 +1820,27 @@
     setHtml($('#g-overlays-body'), overlayCardHtml());
   }
   function renderPatchCard() { setHtml($('#g-patch-body'), patchCardHtml()); }
+  // folders: what each one holds right now, measured when the Game page opens (at most once a minute)
+  const sinceTxt = (w, v) => v ? `${w} ${fmtWhen(v)}` : '';
+  const FOLDER_STAT = {
+    game: x => x.drive ? [`${fmtSize(x.free)} free`, 'on ' + x.drive] : ['', ''], mods: x => [plural(x.n, 'archive'), fmtSize(x.bytes)], scripts: x => [plural(x.n, 'script file'), fmtSize(x.bytes)],
+    cet: x => [plural(x.n, 'mod folder'), sinceTxt('changed', x.newest)], red4ext: x => [plural(x.n, 'plugin'), sinceTxt('changed', x.newest)], tweaks: x => [plural(x.n, 'tweak file'), fmtSize(x.bytes)],
+    saves: x => [plural(x.n, 'save'), sinceTxt('newest', x.newest)], config: x => ['', sinceTxt('changed', x.newest)], logs: x => [plural(x.n, 'log'), sinceTxt('newest', x.newest)],
+    crashes: x => [x.n ? plural(x.n, 'report') : 'None', sinceTxt('newest', x.newest)], downloads: x => [plural(x.n, 'file'), fmtSize(x.bytes)],
+  };
+  function foldersHtml() {
+    const F = S.folders, d = F && F.data;
+    return `${F && F.error ? `<div class="err" style="margin-bottom:12px">${h(F.error)}</div>` : ''}<div class="fd-groups">${FOLDERS.map(([g, list]) => `<div class="fd-group"><div class="sub-label">${h(g)}</div><div class="fd-list">${list.map(([k, t, i, c, w]) => {
+      const x = d && d[k], st = x && x.exists ? FOLDER_STAT[k](x) : null;
+      const stat = !d ? (F && F.error ? '' : '<span class="spin"></span>') : x && !x.exists ? '<em>Not created yet</em>' : st ? `${st[0] ? `<b>${h(st[0])}</b>` : ''}${st[1] ? `<em>${h(st[1])}</em>` : ''}` : '';
+      return `<button class="fd-row" data-act="open-loc" data-loc="${k}"${x && !x.exists ? ' disabled' : ''} title="${h(x ? x.path : 'Open ' + t)}"><span class="loc-ic ${c}">${ic(i)}</span><span class="fd-txt"><b>${h(t)}</b><span>${h(w)}</span>${x ? `<span class="mono-path">${h(x.show)}</span>` : ''}</span><span class="fd-stat">${stat}</span><span class="fd-go">${ic('ext')}</span></button>`;
+    }).join('')}</div></div>`).join('')}</div>`;
+  }
+  async function loadFolders() {
+    S.folders = Object.assign(S.folders || {}, { loading: true });
+    try { S.folders = { data: await api('/api/folders'), at: Date.now() }; } catch (e) { S.folders = { error: e.message, at: Date.now() }; }
+    setHtml($('#g-folders-body'), foldersHtml());
+  }
   // turn off the mods with a native plugin that were not updated since the patch; remembered so they can come back on
   async function patchOff() {
     const names = [...new Set((outdatedIssues() || []).filter(i => i.risk === 'high').flatMap(i => arr(i.mods)))].filter(n => { const m = findItem(n); return m && m.on && !m.fw; });
@@ -1805,24 +1863,26 @@
     const last = lt && lt.start ? `<button class="gm-last" data-act="go" data-page="reports" title="Open the report of that launch"><span class="dot ${resultDot(lt.result)}"></span><span>Last launch ${h(fmtWhen(lt.start))}: ${h(resultWord(lt.result))}</span>${ic('fwd')}</button>` : '<span class="dim small">No launch recorded yet.</span>';
     el.innerHTML = `
       <header class="page-head"><div class="ph-top">
-        <div><h1>Game</h1><p class="sub">Play, check the game version against your mods and what hooks the game, launch options and backups.</p></div>
+        <div><h1>Game</h1><p class="sub">Play, launch options and backups, the game version against your mods, programs that hook the game and its folders.</p></div>
         <div class="ph-actions">${killBtn(true)}<button class="btn primary" data-act="play"${g.running || g.missing ? ' disabled' : ''}>${ic('play')}${g.running ? 'Running' : 'Play'}</button><button class="btn icon-only" data-act="play-menu" title="Other ways to launch" aria-label="Other ways to launch">${ic('down')}</button></div>
       </div></header>
       <div class="page-body gm">
         <div class="card gm-hero"><div class="gm-top"><span class="gm-ic ${state[0]}">${ic('game')}</span>
           <div class="gm-txt"><b>Cyberpunk 2077${g.version ? ' ' + h(g.version) : ''}</b><span><span class="dot ${state[0] === 'ok' ? 'ok' : state[0]}"></span>${h(state[1])}${g.build ? ` &middot; build ${h(g.build)}` : ''}</span><span class="mono-path">${h(st.paths.game)}</span></div>
-          <div class="gm-acts"><button class="btn sm ghost" data-act="steam" data-what="validate" title="Steam checks the game's own files and repairs damaged ones">${ic('shield')}Verify game files</button><button class="btn sm ghost" data-act="steam" data-what="page">${ic('ext')}Open in Steam</button><button class="btn sm" data-act="folders-menu" aria-haspopup="menu" title="Open a game or cpmods folder">${ic('folder')}Folders<span class="btn-chev">${ic('down')}</span></button></div></div>
+          <div class="gm-acts"><button class="btn sm ghost" data-act="steam" data-what="validate" title="Steam checks the game's own files and repairs damaged ones">${ic('shield')}Verify game files</button><button class="btn sm ghost" data-act="steam" data-what="page">${ic('ext')}Open in Steam</button></div></div>
           <div class="gm-foot">${last}</div></div>
         <div class="gm-grid">
-          <section class="card" id="g-patch"><div class="card-head"><h3>${ic('refresh')} Game version and your mods</h3></div><div class="card-body" id="g-patch-body">${patchCardHtml()}</div></section>
-          <section class="card" id="g-overlays"><div class="card-head"><h3>${ic('eye')} Programs that hook the game</h3></div><div class="card-body" id="g-overlays-body">${overlayCardHtml()}</div></section>
           <section class="card" id="g-launch"><div class="card-head"><h3>${ic('play')} Launch</h3></div><div class="card-body">${launchSettingsHtml(s, L.data && L.data.steam)}</div></section>
           <section class="card" id="g-backups"><div class="card-head"><h3>${ic('history')} Saves and backups</h3></div><div class="card-body">${backupSettingsHtml(s)}</div></section>
+          <section class="card" id="g-patch"><div class="card-head"><h3>${ic('refresh')} Game version and your mods</h3></div><div class="card-body" id="g-patch-body">${patchCardHtml()}</div></section>
+          <section class="card" id="g-overlays"><div class="card-head"><h3>${ic('eye')} Programs that hook the game</h3><button class="icon-btn" data-act="overlays-check" title="Check again" aria-label="Check again">${ic('refresh')}</button></div><div class="card-body" id="g-overlays-body">${overlayCardHtml()}</div></section>
         </div>
+        <section class="card" id="g-folders"><div class="card-head"><h3>${ic('folder')} Folders</h3><span class="dim small">Click one to open it</span></div><div class="card-body" id="g-folders-body">${foldersHtml()}</div></section>
       </div>`;
     if (!L.data && !L.loading && !L.err) loadLaunch(false);
     if (!S.lib.compat && !S.lib.compatLoading) ensureCompat(false);
     if (!S.overlays || (!S.overlays.loading && Date.now() - (S.overlays.at || 0) > 60000)) loadOverlays();
+    if (!S.folders || (!S.folders.loading && Date.now() - (S.folders.at || 0) > 60000)) loadFolders();
   }
   function backupSettingsHtml(s) {
     return srow('Automatic restore points', 'Before installs, removals and switches (one per batch), and after a launch that closes normally. Going back switches mods off or on and reinstalls older versions from Downloads.', ssw('autoRestore', s.autoRestore !== false, 'Automatic restore points'))
@@ -2211,7 +2271,7 @@
     const p = { kind: 'mod', id, data: null, inspect: {}, showOld: false, filesOpen: null, descOpen: false, gal: null };
     openPane(p, mode);
     try {
-      const d = await gql(`{ legacyModsByDomain(ids: [{gameDomain: "${GAME}", modId: ${id}}]) { nodes { ${MOD_FIELDS} ${REQ_FIELDS} pictureUrl description } } modFiles(modId: ${id}, gameId: 3333) { fileId name version category date sizeInBytes description } }`);
+      const d = await gql(`{ legacyModsByDomain(ids: [{gameDomain: "${GAME}", modId: ${id}}]) { nodes { ${MOD_FIELDS} ${REQ_FIELDS} pictureUrl description } } modFiles(modId: ${id}, gameId: 3333) { fileId name version category date sizeInBytes description changelogText } }`);
       const m = d.legacyModsByDomain && d.legacyModsByDomain.nodes && d.legacyModsByDomain.nodes[0];
       if (!m) throw new Error('Mod not found. It may be hidden, removed or adult-only.');
       p.data = { mod: m, files: d.modFiles || [] };
@@ -2331,7 +2391,7 @@
       for (const e of inst) {
         const cur = files.find(f => +f.fileId === +e.fileId);
         const cand = files.filter(f => LIVE.includes(f.category) && +f.fileId !== +e.fileId && (cur ? norm(f.name) === norm(cur.name) && f.date > cur.date : f.category === 'MAIN')).sort((a, b) => b.date - a.date)[0];
-        if (cand) return { kind: 'installed', entry: e, upd: cand };
+        if (cand) return { kind: 'installed', entry: e, upd: cand, cur };
       }
       return { kind: 'installed', entry: inst[0] };
     }
@@ -2389,7 +2449,7 @@
   }
   // ---------- get a mod with its missing requirements ----------
   // optional when the author's note says so, unless it also says required
-  const reqOptional = notes => { const t = stripBB(notes || '').toLowerCase(); return !!t && /optional|recommend|only (if|for|when)|if you (want|use|have|play)|compatib|patch for|suggest|not (strictly )?(required|needed|necessary)/.test(t) && !/\b(required|needed|necessary|must|mandatory)\b/.test(t.replace(/not (strictly )?(required|needed|necessary)/g, '')); };
+  const reqOptional = notes => { const t = stripBB(notes || '').toLowerCase(); return !!t && /optional|recommend|only (if|for|when)|(if|when) you (want|use|have|play)|compatib|patch for|suggest|not (strictly )?(required|needed|necessary)/.test(t) && !/\b(required|needed|necessary|must|mandatory)\b/.test(t.replace(/not (strictly )?(required|needed|necessary)|(only )?(required|needed|necessary) (only )?(if|when)\b/g, '')); };
   const reqNodes = m => (m.modRequirements && m.modRequirements.nexusRequirements && m.modRequirements.nexusRequirements.nodes) || [];
   // requirements of requirements too (3 levels); installed ones already have theirs
   async function resolveReqs(rootId) {
@@ -2463,7 +2523,7 @@
         <button class="btn lg primary" data-act="get" data-mod="${+m.modId}" data-file="${+a.file.fileId}" data-name="">${ic('dl')}Download</button>
         <button class="btn lg" data-act="queue-add" data-mod="${+m.modId}" data-file="${+a.file.fileId}" data-name="${h(queueName(m, a.file, files))}" title="Download later; queued pages open one after another">${ic('plus')}Queue</button></div><div class="helper">${how}</div>${missing ? `<div class="helper req-get"><span>${reqLine(reqs)}</span><button class="btn sm" data-act="get-reqs" data-file="${+a.file.fileId}">${ic('dl')}Get it with its requirements</button></div>` : ''}`;
     else if (a.kind === 'installed') action = `<div class="action-row"><div class="action-file"><b>Installed${a.entry.version ? ' v' + h(a.entry.version) : ''}</b><span>${a.upd ? `Version ${h(a.upd.version || '?')} is available (${fmtDate(a.upd.date)}).` : 'This is in your Library.'}</span></div>
-        ${a.upd ? `<button class="btn lg primary" data-act="get" data-mod="${+m.modId}" data-file="${+a.upd.fileId}" data-name="${h(a.entry.name)}">${ic('refresh')}Update</button>` : ''}<button class="btn lg" data-act="go-lib">Open in Library</button></div>${a.upd ? `<div class="helper">${how} The old version is replaced.</div>` : ''}`;
+        ${a.upd ? `<button class="btn lg primary" data-act="get" data-mod="${+m.modId}" data-file="${+a.upd.fileId}" data-name="${h(a.entry.name)}">${ic('refresh')}Update</button>` : ''}<button class="btn lg" data-act="go-lib">Open in Library</button></div>${a.upd ? `<div class="helper">${how} The old version is replaced.</div>${(c => c.length ? changesHtml(c, chgOpen(a.entry.name) ? 0 : 8, a.entry.name) : '')(changesBetween(files, a.cur, a.upd))}` : ''}`;
     else if (a.kind === 'disabled') action = `<div class="action-row"><div class="action-file"><b>Disabled</b><span>Its files are set aside. Turn it back on any time.</span></div><button class="btn lg primary" data-act="mod-enable" data-name="${h(a.entry.name)}">Enable</button></div>`;
     else if (a.kind === 'choose') action = `<div class="action-row"><div class="action-file"><b>${a.n} main files</b><span>This mod comes in several versions. Pick one under Files below.</span></div></div>`;
     else if (a.kind === 'none') action = `<div class="action-row"><div class="action-file"><b>No downloadable files</b><span>Check the mod page on Nexus.</span></div></div>`;
@@ -3294,7 +3354,6 @@
     items.push('-', { label: 'Launch options', act: 'game-at', data: { k: 'launch' }, icon: 'gear' });
     return items;
   }
-  const folderMenuItems = () => FOLDERS.map(([k, l, d]) => ({ label: l, sub: d, act: 'open-loc', data: { loc: k }, icon: 'folder' }));
   // force-closes the game, or what is left of it (crash reporter, launcher) when Steam still says "Running"
   async function killGame() {
     const procs = gameProcs(), game = procs.includes('Cyberpunk2077');
@@ -4015,7 +4074,6 @@
     'patch-on': () => patchOn(),
     'patch-done': () => saveSettings({ patchPrev: '', patchAt: '' }),
     'overlays-check': () => loadOverlays(),
-    'folders-menu': t => openMenu(t, folderMenuItems()),
     'sys': t => sys(t.dataset.op),
     'win': t => window.chrome.webview.postMessage(t.dataset.v),
     'tb-reload': () => location.reload(),
@@ -4045,6 +4103,7 @@
     'lo-win': t => loWin(t),
     'lo-undo': t => loUndo(t.dataset.archive),
     'vanilla-start': () => vanillaStart(),
+    'chg-more': t => { (S.chgAll || (S.chgAll = new Set())).add(t.dataset.k); renderLibList(); if (S.pane && S.pane.kind === 'mod') renderPane(); },
     'vanilla-back': () => vanillaBack(),
   };
 
@@ -4065,6 +4124,16 @@
     if (t.dataset.toast) { const x = t.closest('.toast'); if (x) x.remove(); }
     fn(t, ev);
   });
+  // a click on the page background closes the side panel: not on a control, not in anything drawn as a box (own background, border or shadow),
+  // and not when the press started on one (a drag that ends outside)
+  const onBack = el => {
+    if (el.closest('[data-act], button, a, input, select, textarea, label, summary, [tabindex]')) return false;
+    for (let x = el; x && x.id !== 'page'; x = x.parentElement) { const s = getComputedStyle(x); if (s.backgroundImage !== 'none' || s.boxShadow !== 'none' || parseFloat(s.borderTopWidth) || parseFloat(s.borderLeftWidth) || !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(s.backgroundColor)) return false; }
+    return true;
+  };
+  let downBack = false;
+  $('#page').addEventListener('pointerdown', ev => { downBack = ev.button === 0 && onBack(ev.target); });
+  $('#page').addEventListener('click', ev => { if (S.pane && !S.paneMin && downBack && onBack(ev.target) && !String(getSelection()).trim()) closePane(); });
   // toggle does not bubble: caught on the way down
   document.addEventListener('toggle', ev => { const d = ev.target; if (d && d.dataset && d.dataset.grp) (S.compatOpen || (S.compatOpen = {}))[d.dataset.grp] = d.open; }, true);
   document.addEventListener('input', ev => {

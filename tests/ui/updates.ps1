@@ -31,15 +31,21 @@ function BarHas([string]$Rx, [string]$More = 'true') {
     if (-not $ok) { Write-Host "  bar text: [$(Js $bar)] expr result: [$(Js $e)] js sent: [$bar] list starts: [$(Js 'document.querySelector("#lib-list").innerHTML.slice(0, 160)')]" -ForegroundColor Yellow }
     $ok
 }
-# Nexus files per mod: UpA and UpB have a newer main file, UpC is current
+# Nexus files per mod: UpA and UpB have a newer main file, UpC is current. UpA's changelog: 1.5 and 2 are new, 1 is installed,
+# its optional file has its own (unrelated) notes; UpB's author wrote none
 $stub = @'
-(() => { const F = { m9101: [{ fileId: 10, name: 'UpA main', version: '1', category: 'OLD_VERSION', date: 1000 }, { fileId: 11, name: 'UpA main', version: '2', category: 'MAIN', date: 2000 }],
-  m9102: [{ fileId: 20, name: 'UpB main', version: '1', category: 'MAIN', date: 1000 }, { fileId: 21, name: 'UpB main', version: '2', category: 'MAIN', date: 2000 }],
+(() => { const F = { m9101: [{ fileId: 10, name: 'UpA main', version: '1', category: 'OLD_VERSION', date: 1000, changelogText: ['Old notes'] },
+    { fileId: 12, name: 'UpA main', version: '1.5', category: 'OLD_VERSION', date: 1500, changelogText: ['Fixes<br />- Fixed a crash'] },
+    { fileId: 13, name: 'UpA optional patch', version: '0.9', category: 'OPTIONAL', date: 1800, changelogText: ['Unrelated notes'] },
+    { fileId: 11, name: 'UpA main', version: '2', category: 'MAIN', date: 2000, changelogText: ['New features', '- Added a menu', '- Faster loading', 'https://example.com/notes'] }],
+  m9102: [{ fileId: 20, name: 'UpB main', version: '1', category: 'MAIN', date: 1000, changelogText: [] }, { fileId: 21, name: 'UpB main', version: '2', category: 'MAIN', date: 2000, changelogText: [] }],
   m9103: [{ fileId: 30, name: 'UpC main', version: '1', category: 'MAIN', date: 1000 }] };
+  const mod = id => ({ modId: id, name: 'UpA', summary: 'UpA summary', version: '2', author: 'Tester', updatedAt: new Date().toISOString(), createdAt: new Date().toISOString(), endorsements: 1, downloads: 1, adultContent: false, thumbnailUrl: '', thumbnailLargeUrl: '', modCategory: { name: 'Utilities' }, uploader: { memberId: 99000601, name: 'Tester' }, tags: [], pictureUrl: '', description: '', modRequirements: { nexusRequirements: { nodes: [] } } });
   const real = window.fetch;
-  // who made each mod (looked up after the check): no one, so the test stays off the network
+  // who made each mod (looked up after the check): no one, so the test stays off the network; a mod's details: UpA
   const json = o => Promise.resolve(new Response(JSON.stringify(o), { headers: { 'Content-Type': 'application/json' } }));
-  window.fetch = (u, o) => /\/api\/gql/.test(String(u)) && o && /legacyModsByDomain/.test(o.body) ? json({ data: { legacyModsByDomain: { nodes: [] } } })
+  window.fetch = (u, o) => /\/api\/gql/.test(String(u)) && o && /legacyModsByDomain/.test(o.body) && /modFiles\(modId: 9101/.test(o.body) ? json({ data: { legacyModsByDomain: { nodes: [mod(9101)] }, modFiles: F.m9101 } })
+    : /\/api\/gql/.test(String(u)) && o && /legacyModsByDomain/.test(o.body) ? json({ data: { legacyModsByDomain: { nodes: [] } } })
     : /\/api\/gql/.test(String(u)) && o && /modFiles/.test(o.body) ? json({ data: Object.fromEntries((JSON.parse(o.body).query.match(/m\d+(?=:)/g) || []).map(k => [k, F[k] || []])) }) : real(u, o); })();
 '@
 try {
@@ -54,6 +60,18 @@ try {
     [void](Click '#page [data-act=lib-updates]')
     Check (BarHas '2 of 2 updates selected') 'check: Updates view with a bar, both updates selected'
     Check ((Js '!!document.querySelector("[data-act=upd-batch]") && /Update all/.test(document.querySelector("[data-act=upd-batch]").innerText) && document.querySelectorAll("#lib-list [data-usel]").length === 2 && !document.querySelector("#lib-list [data-usel=UpC]")') -eq $true) 'check: one checkbox per update, Update all button'
+    # changelogs: what changed since the installed version, newest first, cut after 4 lines
+    $rowA = '[...document.querySelectorAll("#lib-list .lib-row")].find(r => /UpA/.test(r.querySelector(".t").textContent))'
+    $rowB = '[...document.querySelectorAll("#lib-list .lib-row")].find(r => /UpB/.test(r.querySelector(".t").textContent))'
+    Check ([bool](Js "(() => { const c = $rowA.querySelector('.chg'); return !!c && /What's new/i.test(c.innerText) && /v2/.test(c.innerText) && /Added a menu/.test(c.innerText) && c.querySelector('li.h').textContent === 'New features' && !!c.querySelector('a[href=""https://example.com/notes""]'); })()")) 'changelog: the new version with its heading, items and release notes link'
+    Check ([bool](Js "(() => { const c = $rowA.querySelector('.chg'); return !/Fixed a crash|Old notes|Unrelated/.test(c.innerText) && !!c.querySelector('[data-act=chg-more]'); })()")) 'changelog: cut after 4 lines; not the installed version or another file'
+    Check ([bool](Js "!$rowB.querySelector('.chg') && /no changelog from the author/.test($rowB.innerText)")) 'changelog: a mod without one says so quietly'
+    [void](Js "$rowA.querySelector('[data-act=chg-more]').click()")
+    Check ([bool](WaitJs "/v1\.5/.test($rowA.querySelector('.chg').innerText) && /Fixed a crash/.test($rowA.querySelector('.chg').innerText) && !$rowA.querySelector('[data-act=chg-more]') && document.getElementById('paneBox').hidden")) 'changelog: Show all changes adds the version in between, the panel stays closed'
+    Shot 'ui-updates-changelog.jpg'
+    [void](Js "$rowA.click()")
+    Check ([bool](WaitJs '!!document.querySelector("#pane .action-card .chg") && /Added a menu/.test(document.querySelector("#pane .action-card .chg").innerText) && /Fixed a crash/.test(document.querySelector("#pane .action-card .chg").innerText)' 15000)) 'changelog: the mod panel shows it under Update'
+    [void](Js 'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))'); [void](WaitJs 'document.getElementById("paneBox").hidden')
     Tick '#lib-list [data-usel=UpB]' $false
     Check (BarHas '1 of 2 updates selected' '/Update 1 selected/.test(document.querySelector("[data-act=upd-batch]").innerText) && !document.getElementById("upd-all").checked') 'select: unticking UpB updates the count and the button'
     Tick '#upd-all' $true

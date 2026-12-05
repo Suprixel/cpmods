@@ -57,4 +57,13 @@ function Get-DevPerf {
     $j = Get-Content $script:devInfo -Raw | ConvertFrom-Json
     Invoke-RestMethod "http://localhost:$($j.port)/api/perf" -Headers @{ 'X-Cp-Token' = $j.token }
 }
+# a real mouse press (CDP input) at the point a JS expression gives as [x, y], released there or at a second point
+function Press([string]$At, [string]$To = $At) {
+    $a = @(Js $At); $b = @(Js $To)
+    if ($a.Count -ne 2 -or $b.Count -ne 2) { throw "Press: no point from $At / $To" }
+    [void](Invoke-Cdp 'Input.dispatchMouseEvent' @{ type = 'mousePressed'; x = $a[0]; y = $a[1]; button = 'left'; buttons = 1; clickCount = 1 })
+    if ($To -ne $At) { [void](Invoke-Cdp 'Input.dispatchMouseEvent' @{ type = 'mouseMoved'; x = $b[0]; y = $b[1]; button = 'left'; buttons = 1 }) }
+    [void](Invoke-Cdp 'Input.dispatchMouseEvent' @{ type = 'mouseReleased'; x = $b[0]; y = $b[1]; button = 'left'; buttons = 0; clickCount = 1 })
+    Start-Sleep -Milliseconds 250
+}
 

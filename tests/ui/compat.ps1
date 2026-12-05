@@ -86,6 +86,14 @@ try {
     [void](Js '[...document.querySelectorAll("[data-act=lo-win]")].find(b => /Let ModA win/.test(b.innerText)).click()')
     Check (Yes '[...document.querySelectorAll(".toast")].some(t => /ModA wins, as you chose/.test(t.innerText) && /!aaa.archive/.test(t.innerText))') 'choose the other one: it is renamed to win'
     Check ((Test-Path "$Sb\game\archive\pc\mod\!aaa.archive") -and -not (Test-Path "$Sb\game\archive\pc\mod\aaa.archive")) 'choose the other one: !aaa.archive on disk'
+    # the side panel stays open on real presses inside a finding and inside its "What it means" box
+    [void](Click '[data-act=compat-group][data-v=kind]'); [void](WaitJs '!!document.querySelector("#cp-body .kind-help") && !!document.querySelector("#cp-body .issue [data-act=lib-open]")')
+    [void](Click '#cp-body .issue [data-act=lib-open]')
+    Check (Yes '!document.getElementById("paneBox").hidden') 'panel: a mod in a finding opens the side panel'
+    foreach ($box in '.issue', '.kind-help') {
+        Press "(e => { e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [r.left + 6, r.top + r.height / 2]; })(document.querySelector('#cp-body $box'))"
+        Check ((Js '!document.getElementById("paneBox").hidden') -eq $true) "panel: a click inside $box keeps it open"
+    }
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/library/tool/compat' }); [void](Js $stub)
     Check (Yes 'location.hash === "#/compat"') 'old link #/library/tool/compat opens the page'
     [void](Js $stub)

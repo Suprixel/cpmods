@@ -491,6 +491,7 @@ function Invoke-CpRequest {
             'GET /api/launch' { Send-Json $Ctx (Get-LaunchCached $Shared -Fresh:([bool]$q['fresh'])) }
             'GET /api/blame' { Send-Json $Ctx (Get-CrashBlameData) }
             'GET /api/overlays' { Send-Json $Ctx @{ items = @(Get-OverlayCheck) } }
+            'GET /api/folders' { Send-Json $Ctx (Get-FolderStats) }
             'POST /api/support' {
                 $r = New-SupportBundle "$($b.crash)" "$($b.intro)" @($b.compat | ForEach-Object { "$_" }) $(if ($b.kinds -is [Collections.IDictionary]) { $b.kinds } else { @{} })
                 # UI test sessions (no game launch) open no windows

@@ -92,6 +92,39 @@ function Get-GameLocations {
         cpmods    = $p.root
     }
 }
+# what the Game page's folders hold: how many (files with these extensions, or 'dir' = sub-folders), size, newest change;
+# the game folder itself only its drive's free space (walking 70 GB of game files is not worth it)
+function Get-FolderStats {
+    $locs = Get-GameLocations
+    $rules = [ordered]@{ mods = '.archive'; scripts = '.reds'; tweaks = '.yaml .yml .tweak'; cet = 'dir'; red4ext = 'dir'; logs = '.log'; crashes = 'dir'; saves = 'dir'; config = '*'; downloads = '*' }
+    $prof = $env:USERPROFILE.TrimEnd('\') + '\'
+    $show = { param($p) if ($p.StartsWith($prof, [StringComparison]::OrdinalIgnoreCase)) { $p.Substring($prof.Length) } else { $p } }
+    $g = $locs.game
+    $out = [ordered]@{ game = [ordered]@{ path = $g; show = $g; exists = [IO.Directory]::Exists($g); free = 0L; drive = '' } }
+    try { $d = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($g)); $out.game.free = $d.AvailableFreeSpace; $out.game.drive = $d.Name.TrimEnd('\') } catch { }
+    $eo = [IO.EnumerationOptions]::new(); $eo.RecurseSubdirectories = $true; $eo.AttributesToSkip = 0
+    foreach ($k in $rules.Keys) {
+        $p = $locs[$k]; $r = $rules[$k]
+        $rel = if ($p.StartsWith("$g\", [StringComparison]::OrdinalIgnoreCase)) { $p.Substring($g.Length + 1) } else { & $show $p }
+        $o = [ordered]@{ path = $p; show = $rel; exists = [IO.Directory]::Exists($p); n = 0; bytes = 0L; newest = $null }
+        if ($o.exists) {
+            $t = [datetime]::MinValue; $ext = $r.Split(' ')
+            try {
+                if ($r -eq 'dir') { foreach ($x in [IO.DirectoryInfo]::new($p).EnumerateDirectories()) { $o.n++; if ($x.LastWriteTime -gt $t) { $t = $x.LastWriteTime } } }
+                else {
+                    foreach ($f in [IO.DirectoryInfo]::new($p).EnumerateFiles('*', $eo)) {
+                        if ($r -ne '*' -and $ext -notcontains $f.Extension.ToLower()) { continue }
+                        $o.n++; $o.bytes += $f.Length; if ($f.LastWriteTime -gt $t) { $t = $f.LastWriteTime }
+                    }
+                }
+            }
+            catch { Write-Note "Folder stats of ${k}: $($_.Exception.Message)" }
+            if ($o.n) { $o.newest = $t.ToString('s') }
+        }
+        $out[$k] = $o
+    }
+    $out
+}
 
 # Steam keeps per-game launch options in userdata\<id>\config\localconfig.vdf (read-only here)
 function Get-SteamLaunchOptions {
@@ -1662,6 +1695,12 @@ function Add-LaunchRecord {
     if ($i -lt 0) { $sets.Add($names); $i = $sets.Count - 1 }
     $ses = [Collections.Generic.List[object]]::new()
     foreach ($x in @($j.sessions)) { if ($x) { $ses.Add($x) } }
+    # the last launch ended while cpmods was closed (or the PC went down): its RED4ext log says when, instead of counting it as hours of play
+    $prev = if ($ses.Count) { $ses[$ses.Count - 1] } else { $null }
+    if ($prev -and -not $prev.end) {
+        $m = @(Get-R4Sessions | Where-Object { [Math]::Abs(($_.start - [datetime]$prev.at).TotalMinutes) -le 3 })[-1]
+        if ($m) { $prev.end = $(if ($m.exitAt) { $m.exitAt } else { $m.end }).ToString('s') }
+    }
     $ses.Add([ordered]@{ at = (Get-Date).ToString('s'); end = $null; set = $i; vanilla = [bool]$van; bisect = [bool](Get-BisectState) })
     if ($ses.Count -gt 400) { $ses.RemoveRange(0, $ses.Count - 400) }
     # only the sets still in use are kept, renumbered
@@ -1753,6 +1792,8 @@ function Get-LogExcerpt([string]$Path, [int]$Tail = 60, [int]$Errors = 30) {
 }
 
 # $Kinds: crash kind -> readable name, from the UI
+# paths in any user folder (\, \\ as in JSON, /, any case, short 8.3 names) become %USERPROFILE%
+function Hide-UserName([string]$Text) { [regex]::Replace($Text, '(?i)\b[a-z]:[\\/]+users[\\/]+[^\\/:*?"<>|\r\n]+', '%USERPROFILE%') }
 function New-SupportBundle([string]$CrashId, [string]$Intro, [string[]]$Compat, $Kinds) {
     $g = (Get-CpPaths).game
     $lr = Get-LaunchReport
@@ -1862,23 +1903,18 @@ function New-SupportBundle([string]$CrashId, [string]$Intro, [string[]]$Compat, 
         $rel = Get-RelGamePath $f
         $name = if ($rel) { $rel } else { 'crash report\' + [IO.Path]::GetFileName($f) }
         & $w; & $w "### $name"; & $w; & $w $fence; & $w (Get-LogExcerpt $f); & $w $fence
-        try { Copy-Item -LiteralPath $f -Destination (Join-Path $logDir ($name -replace '[\\/:]', '_')) -Force } catch { }
+        # the Windows user name stays out of the report and the zip; the crash dump is left out (binary, it cannot be cleaned)
+        try { [IO.File]::WriteAllText((Join-Path $logDir ($name -replace '[\\/:]', '_')), (Hide-UserName (Read-SharedText $f)), [Text.UTF8Encoding]::new($false)) } catch { }
     }
     $mdPath = Join-Path $dir 'crash-report.md'
-    # the Windows user name stays out of the report
-    [IO.File]::WriteAllText($mdPath, $md.ToString().Replace($env:USERPROFILE, '%USERPROFILE%'), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($mdPath, (Hide-UserName $md.ToString()), [Text.UTF8Encoding]::new($false))
     Copy-Item -LiteralPath $mdPath -Destination $logDir
-    if ($cd -and (Test-Path -LiteralPath $cd)) {
-        $cdo = Join-Path $logDir 'crash-folder'
-        [void](New-Item -ItemType Directory -Force -Path $cdo)
-        foreach ($x in @(Get-ChildItem -LiteralPath $cd -File | Where-Object { $_.Length -lt 64MB })) { try { Copy-Item -LiteralPath $x.FullName -Destination $cdo } catch { } }
-    }
     $zip = Join-Path $dir 'crash-logs.zip'
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($logDir, $zip)
     Remove-Item -LiteralPath $logDir -Recurse -Force
-    # the newest 10 reports are kept
-    @(Get-ChildItem -LiteralPath $root -Directory | Sort-Object Name -Descending | Select-Object -Skip 10) | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    # the newest 10 reports are kept (by when they were made: the folder name is the crash time)
+    @(Get-ChildItem -LiteralPath $root -Directory | Sort-Object LastWriteTime -Descending | Select-Object -Skip 10) | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
     Write-Note "Crash report for $($c.id) saved: $dir"
     [ordered]@{ dir = $dir; report = $mdPath; zip = $zip }
 }
