@@ -141,6 +141,28 @@ try {
     Check (-not (Js '!!document.querySelector("[data-act=channel], [data-uiver], .beta-tag")') -and $null -eq (Api '/api/state').settings.uiChannel) 'single UI: no beta switch or setting'
     $errs = @(Get-CdpErrors)
     Check (-not $errs.Count) "no page errors $($errs -join ' || ')"
+
+    # the Graphics card switch applies at once: a new browser process drawing with the CPU, on the same page, and back
+    $wvCmd = { "$(@(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { "$($_.CommandLine)" -match 'cpmods-uisb' -and "$($_.CommandLine)" -notmatch '--type=' })[0].CommandLine)" }
+    $waitCmd = { param($cpu) for ($i = 0; $i -lt 60; $i++) { $x = & $wvCmd; if ($x -and (($x -match '--disable-gpu') -eq $cpu)) { return $true }; Start-Sleep -Milliseconds 500 }; $false }
+    $flipGpu = {
+        param($on)
+        [void](Js 'location.hash = "#/settings"; 1'); Start-Sleep -Milliseconds 500
+        if (-not (Js '!!document.querySelector("input[data-perf=gpu]")')) { [void](Click '[data-act="sx"][data-k="perf"]'); Start-Sleep -Milliseconds 400 }
+        [void](Js "(() => { const e = document.querySelector('input[data-perf=gpu]'); e.checked = $on; e.dispatchEvent(new Event('change', { bubbles: true })); })()")
+    }
+    $again = { $script:pending = $null; try { $script:ws.Dispose() } catch { }; Connect-Cdp 9339; [void](Invoke-Cdp 'Runtime.enable') }
+    Check ((& $wvCmd) -notmatch '--disable-gpu') 'window: drawn with the graphics card by default'
+    & $flipGpu 'false'
+    Check (& $waitCmd $true) 'window: Graphics card off applies at once (a new browser process drawing with the CPU)'
+    & $again
+    Check ([bool](WaitJs 'location.hash === "#/settings" && !!document.querySelector("#nav .nav-item")' 20000)) 'window: back on the same page after the switch'
+    & $flipGpu 'true'
+    Check (& $waitCmd $false) 'window: and back to the graphics card'
+    & $again
+    Check ([bool](WaitJs '!!document.querySelector("#nav .nav-item")' 20000)) 'window: page loaded again'
+    $errs = @(Get-CdpErrors)
+    Check (-not $errs.Count) "window: no page errors after the switches $($errs -join ' || ')"
 }
 catch { $script:fails++; Write-Host "FAIL (stopped) $($_.Exception.Message)" -ForegroundColor Red }
 finally {
