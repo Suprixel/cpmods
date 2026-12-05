@@ -221,7 +221,7 @@
     new MutationObserver(ms => { for (const m of ms) m.addedNodes.forEach(scan); if (watched.size > 400) sweep(); }).observe(document.body, { childList: true, subtree: true });
     return {
       // src as well when the picture is already shown somewhere, so re-renders do not flash
-      attr: u => `data-src="${h(u)}" src="${!paused && warm.has(u) ? h(u) : BLANK}"`,
+      attr: u => `data-src="${h(u)}" src="${!paused && warm.has(u) ? h(u) : BLANK}" decoding="async"`,
       pause(on) { paused = on; if (on) { for (const i of [...live]) unload(i); warm.clear(); } else for (const i of watched) if (i.isConnected && near.has(i)) load(i); },
       free() { for (const i of [...live]) if (!near.has(i)) unload(i); sweep(); },
       get paused() { return paused; },
@@ -1200,7 +1200,7 @@
       up ? (queued ? `<span class="pill info" title="Waiting in the download queue">v${h(up.version)} queued</span>` : `<span class="pill warn">v${h(up.version)} available</span>`) : '', fwu ? `<span class="pill warn">${h(fwu.latest)} available</span>` : '', m.broken ? '<span class="pill bad">Incomplete install</span>' : ''].join('');
     const updView = S.lib.filter === 'upd' && up && !queued, chg = updView && arr(up.changes).length ? changesHtml(up.changes, chgOpen(m.name) ? 0 : 4, m.name) : '';
     const sub = [(m.kinds || []).length ? `<span class="kchips">${kindChips(m.kinds)}</span>` : '', x && x.u ? `${SRC_LABEL[src]}, by <button class="link-btn au-link" data-act="open-author" data-id="${+x.u}" title="All mods by ${h(x.n)}">${h(x.a || x.n)}</button>` : SRC_LABEL[src], m.on ? (m.installed ? 'added ' + fmtDate(m.installed) : '') : 'off since ' + fmtDate(m.disabledAt),
-      m.fileCount != null ? plural(m.fileCount, 'file') + (m.size ? ' &middot; ' + fmtSize(m.size) : '') : '', updView && !chg ? 'no changelog from the author' : ''].filter(Boolean).map(x => `<span>${x}</span>`).join('');
+      m.fileCount != null ? plural(m.fileCount, 'file') + (m.size ? ' &middot; ' + fmtSize(m.size) : '') : '', updView && !chg && up.changes ? 'no changelog from the author' : ''].filter(Boolean).map(x => `<span>${x}</span>`).join('');
     const sw = m.fw ? '<span class="switch" title="Frameworks stay on; other mods need them"><input type="checkbox" checked disabled><span></span></span>'
       : `<label class="switch" title="${m.on ? 'On: click to disable (files are set aside, not deleted)' : 'Off: click to enable'}"><input type="checkbox" data-toggle="${h(m.name)}"${m.on ? ' checked' : ''} aria-label="${m.on ? 'Disable' : 'Enable'} ${h(m.name)}"><span></span></label>`;
     const pick = S.lib.filter === 'upd' && ((up && !queued) || fwu) ? `<label class="check-row" style="flex:none" title="Include in the batch update"><input type="checkbox" class="check" data-usel="${h(m.name)}"${S.lib.updSel[m.name] === false ? '' : ' checked'} aria-label="Update ${h(m.name)}"></label>` : '';
@@ -1273,17 +1273,27 @@
       const ids = [...new Set(nexus.map(m => +m.modId))], files = {};
       for (let i = 0; i < ids.length; i += 20) {
         const chunk = ids.slice(i, i + 20);
-        const d = await gql('{ ' + chunk.map(id => `m${id}: modFiles(modId: ${id}, gameId: 3333) { fileId name version category date changelogText }`).join(' ') + ' }');
+        const d = await gql('{ ' + chunk.map(id => `m${id}: modFiles(modId: ${id}, gameId: 3333) { fileId name version category date }`).join(' ') + ' }');
         chunk.forEach(id => { files[id] = d['m' + id] || []; });
       }
-      const ups = {};
+      const ups = {}, found = [];
       for (const m of nexus) {
         const list = files[+m.modId] || [], cur = list.find(f => +f.fileId === +m.fileId);
         const live = list.filter(f => LIVE.includes(f.category) && +f.fileId !== +m.fileId && (!cur || f.date > cur.date));
         const curName = norm((cur && cur.name) || m.fileName || '');
         let best = live.filter(f => curName && norm(f.name) === curName).sort((a, b) => b.date - a.date)[0];
         if (!best && cur && !LIVE.includes(cur.category)) { const mains = live.filter(f => f.category === 'MAIN'); if (mains.length === 1) best = mains[0]; }
-        if (best) ups[m.name] = Object.assign({}, best, { changes: changesBetween(list, cur, best) });
+        if (best) { ups[m.name] = Object.assign({}, best, { changes: null }); found.push([m, list, cur, best]); }
+      }
+      // changelogs only for the mods with an update: for every file of every mod they are most of the data
+      const need = [...new Set(found.map(([m]) => +m.modId))];
+      for (let i = 0; i < need.length; i += 20) {
+        const chunk = need.slice(i, i + 20);
+        try {
+          const d = await gql('{ ' + chunk.map(id => `m${id}: modFiles(modId: ${id}, gameId: 3333) { fileId changelogText }`).join(' ') + ' }');
+          chunk.forEach(id => { const cl = new Map(arr(d['m' + id]).map(f => [+f.fileId, f.changelogText])); files[id].forEach(f => { f.changelogText = cl.get(+f.fileId); }); });
+          found.filter(([m]) => chunk.includes(+m.modId)).forEach(([m, list, cur, best]) => { ups[m.name].changes = changesBetween(list, cur, best); });
+        } catch (e) { }
       }
       S.lib.updates = ups; S.lib.updSel = {};
       try { S.lib.fw = (await api('/api/fwupdates')).items || []; } catch (e) { S.lib.fw = []; }
@@ -2121,11 +2131,12 @@
     el.innerHTML = `
       <header class="page-head"><div class="ph-top"><div><h1>Settings</h1><p class="sub">Changes save as soon as you make them. Click a section to open it.</p></div>
         <div class="ph-actions"><div class="searchbar sm">${ic('search')}<input type="search" id="set-q" placeholder="Search settings   ( / )" value="${h(S.setQ || '')}" autocomplete="off" spellcheck="false" aria-label="Search settings"></div>${q ? '' : `<button class="btn sm ghost" data-act="sx-all">${all ? 'Collapse all' : 'Expand all'}</button>`}</div></div></header>
-      <div class="page-body"><div class="sx-list"><div class="sx-note">${ic('game')}<span>The game patch your mods are checked against, launch options, saves and backups and the game folders are on the <button class="link-btn" data-act="go" data-page="game">Game page</button>.</span></div>${SECTIONS.map(x => {
+      <div class="page-body"><div class="sx-list"><div class="sx-note">${ic('game')}<span>The game patch your mods are checked against, launch options, saves and backups and the game folders are on the <button class="link-btn" data-act="go" data-page="game">Game page</button>.</span></div>
+      <div class="sx-cols">${[SECTIONS.slice(0, 4), SECTIONS.slice(4)].map(col => `<div class="sx-col">${col.map(x => {
       const on = open.has(x.k);
       return `<section class="sx${on ? ' open' : ''}" id="sx-${x.k}"><button class="sx-head" data-act="sx" data-k="${x.k}" aria-expanded="${on}" aria-controls="sxb-${x.k}"><span class="sx-ic">${ic(x.i)}</span><span class="sx-t"><b>${h(x.t)}</b><span>${h(sectionSummary(x.k))}</span></span><span class="sx-chev">${ic('down')}</span></button>
         <div class="sx-body" id="sxb-${x.k}"${on ? '' : ' hidden'}>${on ? sectionBody(x.k) : ''}</div></section>`;
-    }).join('')}<p class="dim" id="set-none" hidden>No setting matches this search.</p></div></div>`;
+    }).join('')}</div>`).join('')}</div><p class="dim" id="set-none" hidden>No setting matches this search.</p></div></div>`;
     if (q) filterSettings();
     loadShown(true);
   }
@@ -2207,7 +2218,7 @@
     if (p.kind === 'mod') return p.data ? decode(p.data.mod.name) : 'Mod';
     if (p.kind === 'col') return p.data ? decode(p.data.name) : 'Collection';
     if (p.kind === 'author') return p.data ? p.data.user.name : 'Modder';
-    return { profiles: 'Profiles', discover: 'Find existing mods', gamelog: 'Game logs', log: 'Activity log', files: p.name || 'Files', crash: 'Crash report', preview: p.file || 'Archive', bisect: 'Find the problem mod', backups: 'Backups', keys: 'Key bindings', packs: 'Modpacks' }[p.kind] || 'Details';
+    return { profiles: 'Profiles', discover: 'Find existing mods', gamelog: 'Game logs', log: 'Activity log', files: p.name || 'Files', crash: 'Crash report', preview: p.file || 'Archive', bisect: 'Find the problem mod', backups: 'Backups', keys: 'Key bindings', packs: 'Modpacks', authors: 'Authors of your mods' }[p.kind] || 'Details';
   }
   function renderPane(reset) {
     const box = $('#paneBox'), el = $('#pane'), strip = $('#paneStrip');
@@ -2250,6 +2261,7 @@
     if (p.kind === 'author') return p.data ? authorPane(p) : p.error ? paneHead('Modder') + `<div class="pane-body"><div class="err">${h(p.error)}</div></div>` : paneLoading('Loading modder');
     if (p.kind === 'col') return p.data ? colPane(p) : p.error ? paneHead('Collection') + `<div class="pane-body"><div class="err">${h(p.error)}</div></div>` : paneLoading('Loading collection');
     if (p.kind === 'discover') return discoverPane(p);
+    if (p.kind === 'authors') return authorsPane(p);
     if (p.kind === 'log') return logPane(p);
     if (p.kind === 'gamelog') return gameLogPane(p);
     if (p.kind === 'files') return filesPane(p);
@@ -2749,19 +2761,31 @@
     }
     if (need.length) saveMeta();
   }
-  // the modders behind your installed mods, the most mods first
+  // the modders behind your installed mods, the most mods first, each with the mods you have from them
   function myModders() {
-    const by = new Map(), seen = new Set();
+    const by = new Map(), seen = new Set(), dis = new Set(stDis());
     for (const m of stMods().concat(stDis())) {
       const x = metaOf(m);
       if (!x || !x.u || seen.has(+m.modId)) continue;
       seen.add(+m.modId);
-      const e = by.get(x.u) || { id: x.u, name: x.n, avatar: x.av, n: 0 };
-      e.n++; by.set(x.u, e);
+      const e = by.get(x.u) || { id: x.u, name: x.n, avatar: x.av, n: 0, mods: [] };
+      e.n++; e.mods.push({ id: +m.modId, name: m.name, off: dis.has(m) }); by.set(x.u, e);
     }
     return [...by.values()].sort((a, b) => b.n - a.n || a.name.localeCompare(b.name));
   }
   const modderChip = (x, extra) => `<button class="mdr" data-act="open-author" data-id="${+x.id}" title="See all mods by ${h(x.name || 'this modder')}">${avatarHtml(x, 'mdr-av')}<span class="mdr-name">${h(x.name || 'Modder ' + x.id)}</span>${extra || ''}</button>`;
+  const moreTxt = n => n ? '+' + plural(n, 'author') : 'All authors';
+  // "Behind your mods" stays one line: chips that do not fit join the box at the end
+  function fitModders() {
+    const s = $('#b-modders .mdr-strip.one'), more = s && s.querySelector('.mdr-more');
+    if (!more) return;
+    const chips = [...s.querySelectorAll('.mdr:not(.mdr-more)')];
+    let n = +more.dataset.rest;
+    chips.forEach(c => { c.hidden = false; });
+    more.textContent = moreTxt(n);
+    for (let i = chips.length - 1; i >= 0 && s.scrollWidth > s.clientWidth; i--) { chips[i].hidden = true; more.textContent = moreTxt(++n); }
+  }
+  const modderRO = new ResizeObserver(() => fitModders());
   function renderModders() {
     const box = $('#b-modders');
     if (!box) return;
@@ -2770,10 +2794,38 @@
     else {
       const fol = follows(), cnt = S.fnews.counts || {};
       if (fol.length) rows.push(['You follow', fol.slice().sort((x, y) => (cnt[y.id] || 0) - (cnt[x.id] || 0)).map(x => modderChip(x, cnt[x.id] ? `<span class="pill info">${cnt[x.id]} new</span>` : '')).join('')]);
-      const mine = myModders().filter(x => !followOf(x.id) && x.n > 1).slice(0, 8);
-      if (mine.length) rows.push(['Behind your mods', mine.map(x => modderChip(x, `<span class="mdr-n">${x.n}</span>`)).join('')]);
+      // everyone with 3 mods or more, the others counted in the box
+      const all = myModders(), mine = all.filter(x => !followOf(x.id)), big = mine.filter(x => x.n >= 3), rest = mine.length - big.length;
+      if (all.length) rows.push(['Behind your mods', big.map(x => modderChip(x, `<span class="mdr-n">${x.n}</span>`)).join('') + `<button class="mdr mdr-more" data-act="tool" data-tool="authors" data-rest="${rest}" title="Everyone behind your mods, with the mods you have from each">${moreTxt(rest)}</button>`, ' one']);
     }
-    setHtml(box, rows.map(([l, chips]) => `<div class="mdr-strip"><span class="mdr-label">${h(l)}</span>${chips}</div>`).join(''));
+    setHtml(box, rows.map(([l, chips, cls]) => `<div class="mdr-strip${cls || ''}"><span class="mdr-label">${h(l)}</span>${chips}</div>`).join(''));
+    fitModders();
+    if (modderRO.box !== box) { modderRO.disconnect(); modderRO.observe(box); modderRO.box = box; }
+  }
+  // everyone behind your installed mods, with what you have from each
+  function authorsPane(p) {
+    const all = myModders(), n = all.reduce((s, x) => s + x.n, 0), ids = new Set(all.flatMap(x => x.mods.map(m => m.id)));
+    const none = new Set(stMods().concat(stDis()).filter(m => !ids.has(+m.modId)).map(m => +m.modId || m.name)).size;
+    return paneHead('Authors of your mods') + `<div class="pane-body">
+      <p class="dim" style="margin:0 0 12px">${plural(n, 'mod')} from ${plural(all.length, 'author')}. Click one to see all their mods.</p>
+      ${all.length > 8 ? `<div class="searchbar sm" style="margin-bottom:12px">${ic('search')}<input type="search" id="aus-q" placeholder="Filter by author or mod" value="${h(p.q)}" aria-label="Filter by author or mod"></div>` : ''}
+      <div id="aus-list">${authorsListHtml(p, all)}</div>
+      ${none ? `<p class="dim small">${plural(none, 'installed mod')} without a known Nexus author: installed by hand, or not looked up on Nexus yet.</p>` : ''}
+    </div>`;
+  }
+  function authorsListHtml(p, all) {
+    const q = p.q.trim().toLowerCase();
+    const list = q ? all.filter(x => (x.name + '\n' + x.mods.map(m => m.name).join('\n')).toLowerCase().includes(q)) : all;
+    if (!list.length) return `<div class="card"><div class="empty" style="padding:24px 16px">${all.length ? 'No author or mod matches.' : 'No author known yet.'}</div></div>`;
+    return `<div class="card"><div class="list">${list.map(x => `<div class="li click aus-row" data-act="open-author" data-id="${+x.id}" tabindex="0" role="button" title="See all mods by ${h(x.name)}">${avatarHtml(x, 'mdr-av')}<div class="li-main">
+      <div class="li-title"><span class="t">${h(x.name || 'Modder ' + x.id)}</span><span class="mdr-n">${plural(x.n, 'mod')}</span>${followOf(x.id) ? '<span class="pill info">Following</span>' : ''}</div>
+      <div class="aus-mods">${x.mods.slice().sort((a, b) => a.name.localeCompare(b.name)).map(m => `<button class="aus-mod${m.off ? ' off' : ''}" data-act="open-mod" data-id="${m.id}" title="${m.off ? 'Turned off. ' : ''}Show this mod">${h(m.name)}</button>`).join('')}</div></div><span class="li-go">${ic('fwd')}</span></div>`).join('')}</div></div>`;
+  }
+  function openAuthors(mode) {
+    openPane({ kind: 'authors', q: '' }, mode);
+    // who made each mod comes from the update check; look up the missing ones once
+    const L = S.lib, need = [...new Set(stMods().concat(stDis()).filter(m => srcOf(m) === 'nexus' && m.modId && !META[+m.modId]).map(m => +m.modId))];
+    if (need.length && !L.metaTried) { L.metaTried = true; fetchMeta(need).then(() => { if (S.pane && S.pane.kind === 'authors') renderPane(); renderModders(); }); }
   }
   // how many mods each followed modder added or updated since your last visit to their page (one request, every 10 minutes)
   async function loadFollowNews() {
@@ -2891,6 +2943,7 @@
     if (tool === 'profiles') return runTool({ kind: 'profiles' }, '/api/profiles', null, mode);
     if (tool === 'keys') return runTool({ kind: 'keys' }, '/api/keymap', null, mode);
     if (tool === 'packs') return openPane({ kind: 'packs' }, mode);
+    if (tool === 'authors') return openAuthors(mode);
   }
   async function runTool(p, url, after, mode) {
     p.loading = true;
@@ -4157,6 +4210,7 @@
       if (was !== !!t.value.trim()) { pageSettings($('#page')); const i = $('#set-q'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
       else if (was) { filterSettings(); loadShown(false); }
     }
+    else if (t.id === 'aus-q' && S.pane && S.pane.kind === 'authors') { S.pane.q = t.value; debounce('ausq', () => { const box = $('#aus-list'); if (box && S.pane && S.pane.kind === 'authors') box.innerHTML = authorsListHtml(S.pane, myModders()); }, 120); }
     else if (t.id === 'au-q' && S.pane && S.pane.kind === 'author') { S.pane.q = t.value; debounce('auq', () => { const box = $('#au-list'); if (box && S.pane && S.pane.kind === 'author') box.innerHTML = authorListHtml(S.pane); }, 120); }
     else if (t.id === 'col-q' && S.pane && S.pane.kind === 'col') { S.pane.q = t.value; const box = $('#colrows'); if (box) box.innerHTML = colRowsHtml(S.pane, colRows(S.pane.data)); }
     else if (t.id === 'v-name' && S.dl.variant) S.dl.variant.name = t.value;

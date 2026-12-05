@@ -124,6 +124,19 @@ try {
     Check (Test-SaveBackupDue) 'T10 mods changed, then a save restored: the full copy is still due'
     Enable-InstalledMod 'ModE'
 
+    Write-Host '--- T44: a save that did not change is linked to the older copy, not copied again'
+    [void](Save-CpSettings @{ saveKeep = 5 })
+    $bd = Get-SavesBackupDir
+    $b2 = Backup-Saves 'test2' $sv
+    'new3' | Set-Content "$sv\ManualSave-3\sav.dat" -NoNewline
+    $b3 = Backup-Saves 'test3' $sv
+    Check ((Get-Item "$bd\$($b3.id)\ManualSave-1\sav.dat").LinkType -eq 'HardLink' -and (Get-Content "$bd\$($b3.id)\ManualSave-1\sav.dat" -Raw) -eq 'save1') 'T44 unchanged save: linked'
+    Check (-not (Get-Item "$bd\$($b3.id)\ManualSave-3\sav.dat").LinkType -and (Get-Content "$bd\$($b3.id)\ManualSave-3\sav.dat" -Raw) -eq 'new3' -and (Get-Content "$bd\$($b2.id)\ManualSave-3\sav.dat" -Raw) -eq 'save3') 'T44 changed save: its own copy, the older copy untouched'
+    Remove-SaveBackup $b2.id
+    Check ((Get-Content "$bd\$($b3.id)\ManualSave-1\sav.dat" -Raw) -eq 'save1' -and @(Get-ChildItem "$bd\$($b3.id)" -Recurse -File).Count -eq 7) 'T44 deleting the older copy leaves the newer one whole'
+    [void](Restore-Saves $b3.id @('ManualSave-1') $sv)
+    Check ((Get-Content "$sv\ManualSave-1\sav.dat" -Raw) -eq 'save1' -and -not (Get-Item "$sv\ManualSave-1\sav.dat").LinkType) 'T44 a restored save is a file of its own, never a link'
+
     Write-Host '--- T11: mod settings backups'
     Install-ModArchive $zF (& $meta 'ModF') | Out-Null
     $cet = "$g\bin\x64\plugins\cyber_engine_tweaks\mods\ModF"
@@ -313,6 +326,17 @@ try {
     $sh.jobs.j1.status = 'done'
     [void](Get-UiState $sh)
     Check (-not $sh.cleanDue) 'T26 handled once no job runs'
+
+    Write-Host '--- T43: download progress re-sends only the jobs; a job that ends rebuilds the rest'
+    $sh = [hashtable]::Synchronized(@{ cache = [hashtable]::Synchronized(@{}); jobs = [hashtable]::Synchronized(@{ j1 = [hashtable]::Synchronized(@{ id = 'j1'; title = 'Get X'; status = 'running'; phase = 'downloading'; done = 1; total = 10 }) }) })
+    $c1 = Get-UiStateCached $sh; $b1 = $sh.cache['uibase']
+    $sh.jobs.j1.done = 5
+    $c2 = Get-UiStateCached $sh; $st = $c2.json | ConvertFrom-Json
+    Check ([object]::ReferenceEquals($sh.cache['uibase'], $b1) -and $c2.sig -ne $c1.sig -and $st.jobs[0].done -eq 5 -and $st.PSObject.Properties.Name -contains 'mods') 'T43 progress: same base, new jobs'
+    Check ([object]::ReferenceEquals((Get-UiStateCached $sh), $c2)) 'T43 nothing changed: the same copy'
+    $sh.jobs.j1.status = 'done'
+    $c3 = Get-UiStateCached $sh
+    Check (-not [object]::ReferenceEquals($sh.cache['uibase'], $b1) -and ($c3.json | ConvertFrom-Json).jobs[0].status -eq 'done') 'T43 a job that ends: rebuilt'
 
     Write-Host '--- T27: a stalled download can be cancelled'
     $tl = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $tl.Start(); $port = $tl.LocalEndpoint.Port

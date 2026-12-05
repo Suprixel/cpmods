@@ -13,7 +13,7 @@
   --head-glow: radial-gradient(520px 140px at 0% 0%, rgba(var(--accent-rgb), .055), transparent 70%);
   /* titles and section labels lean toward the accent, never its full color */
   --title: color-mix(in oklab, var(--accent-text) 30%, var(--text)); --label: color-mix(in oklab, var(--accent-text) 42%, var(--text3));
-  --r: 13px; --r-sm: 9px; color-scheme: dark;
+  --r: 13px; --r-sm: 9px; --page-max: 1800px; color-scheme: dark;
   --card-bg: linear-gradient(180deg, rgba(255, 255, 255, .022), rgba(255, 255, 255, 0) 140px), var(--surface);
   --card-shadow: 0 1px 0 rgba(255, 255, 255, .035) inset, 0 12px 28px -20px rgba(0, 0, 0, .7);
   --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
@@ -96,6 +96,9 @@ h1 { margin: 0; font-family: var(--display); font-size: 24px; font-weight: 650; 
 .sub { margin: 4px 0 0; color: var(--text2); font-size: 13px; }
 .ph-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .page-body { padding: 22px 28px 48px; }
+/* wide windows: every page keeps one centered column, the header lined up with it */
+.page-head > *, .page-body { max-width: var(--page-max); margin-left: auto; margin-right: auto; }
+.page-body { max-width: calc(var(--page-max) + 56px); }
 .section-title { margin: 28px 0 10px; font-size: 12px; font-weight: 650; letter-spacing: .07em; text-transform: uppercase; color: var(--label); display: flex; align-items: center; gap: 10px; }
 .section-title:first-child { margin-top: 0; }
 .legend { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 12px; color: var(--text3); }
@@ -643,11 +646,16 @@ code { padding: 1px 5px; border-radius: 5px; background: var(--raised); color: v
 .card.bisect { margin-bottom: 16px; border-color: rgba(92, 200, 232, .35); box-shadow: 0 0 0 1px rgba(92, 200, 232, .1); }
 
 /* compatibility: risk groups */
-.risk-group { margin-top: 14px; }
-.risk-group > summary { display: flex; align-items: center; gap: 8px; padding: 6px 0; color: var(--text2); font-size: 12px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; cursor: pointer; list-style: none; }
+/* compatibility groups: closed, a full-width bar like the Settings sections; open, the findings inside the same card */
+.risk-group { margin-top: 10px; padding: 0 16px; border: 1px solid var(--line); border-radius: var(--r); background: var(--card-bg); box-shadow: var(--card-shadow); }
+.risk-group[open] { padding-bottom: 14px; border-color: var(--line2); }
+.risk-group > summary { display: flex; align-items: center; gap: 10px; min-height: 52px; margin: 0 -16px; padding: 10px 18px 10px 16px; border-radius: var(--r); color: var(--title); font-size: 14px; font-weight: 650; cursor: pointer; list-style: none; transition: background .12s; }
+.risk-group > summary:hover { background: rgba(255, 255, 255, .025); }
+.risk-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.risk-group[open] > summary { margin-bottom: 10px; border-bottom: 1px solid var(--line); border-radius: var(--r) var(--r) 0 0; }
 .risk-group > summary::-webkit-details-marker { display: none; }
-.risk-group > summary::before { content: ""; border-top: 4px solid transparent; border-bottom: 4px solid transparent; border-left: 5px solid var(--text3); transition: transform .12s; }
-.risk-group[open] > summary::before { transform: rotate(90deg); }
+.risk-group > summary::after { content: ""; flex: none; width: 7px; height: 7px; margin: -4px 0 0 auto; border-right: 2px solid var(--text3); border-bottom: 2px solid var(--text3); transform: rotate(45deg); transition: transform .15s, margin .15s; }
+.risk-group[open] > summary::after { margin-top: 4px; transform: rotate(-135deg); }
 .risk-group .n { min-width: 20px; padding: 0 7px; border-radius: 9px; background: var(--hover); color: var(--text2); font-size: 11px; line-height: 18px; text-align: center; letter-spacing: 0; }
 .issue { margin-top: 8px; padding: 12px 14px; border: 1px solid var(--line); border-left: 3px solid var(--line2); border-radius: 10px; background: var(--bg); }
 .issue.high { border-left-color: var(--bad); } .issue.medium { border-left-color: var(--warn); } .issue.low { border-left-color: var(--text3); } .issue.ok { border-left-color: var(--ok); }
@@ -798,7 +806,10 @@ input.hex-in { width: 100px; font: 13px "Cascadia Mono", Consolas, monospace; }
 .cc-dot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* settings: one collapsible section per topic, its closed header shows the current values */
-.sx-list { display: flex; flex-direction: column; gap: 10px; max-width: 940px; }
+.sx-list { display: flex; flex-direction: column; gap: 10px; }
+/* two columns when both get 560 px; each column grows on its own when a section opens */
+.sx-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 560px), 1fr)); gap: 10px 16px; align-items: start; }
+.sx-col { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .sx { border: 1px solid var(--line); border-radius: var(--r); background: var(--card-bg); box-shadow: var(--card-shadow); }
 .sx.open { border-color: var(--line2); }
 .sx-head { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 64px; padding: 12px 16px; border: 0; border-radius: var(--r); background: none; text-align: left; cursor: pointer; transition: background .12s; }
@@ -925,7 +936,7 @@ input.hex-in { width: 100px; font: 13px "Cascadia Mono", Consolas, monospace; }
 .issue-acts .link-btn:hover { color: var(--text); }
 
 /* game page: status and play, then launch options, saves and backups, folders */
-.gm { display: flex; flex-direction: column; gap: 16px; max-width: 1240px; }
+.gm { display: flex; flex-direction: column; gap: 16px; }
 .gm-top { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 16px; padding: 16px; }
 .gm-ic { display: grid; place-items: center; width: 46px; height: 46px; flex: none; border-radius: 13px; background: var(--raised); color: var(--text2); }
 .gm-ic svg { width: 26px; height: 26px; }
@@ -1117,5 +1128,15 @@ details.tech[open] > summary { margin-bottom: 10px; }
 .mdr:hover { border-color: var(--accent-line); background: var(--hover); }
 .mdr-av { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; object-fit: cover; background: var(--hover); color: var(--text2); font-size: 11px; font-weight: 700; }
 .mdr-n { color: var(--text3); font-size: 11.5px; }
+/* one line: padding keeps focus rings inside the clipped box */
+.mdr-strip.one { flex-wrap: nowrap; overflow: hidden; padding: 4px; margin: -4px -4px 8px; }
+.mdr-strip.one > * { flex: none; }
+.mdr-more { padding: 0 12px; border-style: dashed; color: var(--text2); font-weight: 600; }
+.mdr-more:hover { color: var(--text); }
+.aus-row { align-items: flex-start; }
+.aus-mods { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.aus-mod { max-width: 100%; padding: 1px 8px; overflow: hidden; border: 1px solid var(--line2); border-radius: 6px; background: var(--raised); color: var(--text2); font-size: 12px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.aus-mod:hover { border-color: var(--accent-line); color: var(--text); }
+.aus-mod.off { border-style: dashed; color: var(--text3); }
 .lg-size { margin-left: auto; color: var(--text3); font-weight: 500; letter-spacing: 0; text-transform: none; }
 .lg-head .link-btn { font-weight: 500; letter-spacing: 0; text-transform: none; }

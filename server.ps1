@@ -93,6 +93,13 @@ $shared.winOpen = $false; $shared.winShow = $false; $shared.lean = $false
 
 if ($Dev) { Write-JsonFile $infoFile ([ordered]@{ port = $Port; token = $token; pid = $PID; started = (Get-Date).ToString('s') }) }
 else { Write-ServerInfo $Port $token }
+# the log keeps its newest megabyte or so (the one before is cpmods.old.log); the window's crash dumps (~9 MB each) go after 30 days
+try {
+    $lf = (Get-CpPaths).log
+    if ([IO.File]::Exists($lf) -and ([IO.FileInfo]::new($lf)).Length -gt 1MB) { [IO.File]::Move($lf, [IO.Path]::ChangeExtension($lf, '.old.log'), $true) }
+    Get-ChildItem -LiteralPath (Join-Path (Get-CpPaths).state 'webview\EBWebView\Crashpad\reports') -File -ErrorAction SilentlyContinue | Where-Object LastWriteTime -lt (Get-Date).AddDays(-30) | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+catch { }
 Write-Note "Server started on port $Port (pid $PID)"
 
 # Each runspace compiles its own copy of the modules (~25 MB once used), so keep the pool small; jobs get their own runspace
@@ -210,6 +217,8 @@ try {
             if (($now - $trim.check).TotalSeconds -ge 5) {
                 $trim.check = $now
                 if ($reqs.Count -eq 0 -and $shared.workers.Count -eq 0 -and ($now - $trim.heavy).TotalSeconds -ge 8 -and ($now - $trim.at).TotalSeconds -ge 60) {
+                    # Nexus answers past their time (5 min, file details 1 h) would otherwise stay until the next one is stored
+                    try { foreach ($k in @($shared.cache.Clone().Keys)) { $e = $shared.cache[$k]; if ($e -and $e.t -and (("$k".StartsWith('gql-') -and ($now - $e.t).TotalSeconds -ge 300) -or ("$k".StartsWith('fi-') -and ($now - $e.t).TotalSeconds -ge 3600))) { $shared.cache.Remove($k) } } } catch { }
                     $me.Refresh()
                     if ($me.PrivateMemorySize64 -gt $trim.base + 40MB) { Invoke-Trim; if ($shared.lean) { Clear-WorkingSet }; $me.Refresh(); $trim.base = $me.PrivateMemorySize64; $trim.at = $now }
                 }
@@ -228,7 +237,7 @@ try {
         # most polls: nothing changed since the page's copy, so answer here without a worker runspace
         if ($path -eq '/api/state' -and $ctx.Request.Headers['X-Cp-Token'] -eq $token -and $ctx.Request.Headers['Host'] -in "localhost:$Port", "127.0.0.1:$Port") {
             $c = $shared.cache['ui']; $have = $ctx.Request.QueryString['have']
-            if ($c -and $have -and $have -eq $c.sig -and ([datetime]::UtcNow - $c.t).TotalSeconds -le 60) {
+            if ($c -and $have -and $have -eq $c.sig -and ([datetime]::UtcNow - $c.t).TotalSeconds -le 600) {
                 $same = $false
                 try { $same = (Get-UiStateKey $shared) -eq $c.k } catch { }
                 if ($same) { $shared.lastSeen = $shared.lastUi = [datetime]::UtcNow; try { Send-Json $ctx "{`"same`":true,`"sig`":`"$($c.sig)`"}" } catch { }; continue }

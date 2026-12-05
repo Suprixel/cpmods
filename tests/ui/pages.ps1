@@ -170,6 +170,21 @@ try {
     Check ([bool](Js '/old-unused\.zip/.test(document.getElementById("modal").innerText)')) 'disk space: the cleanup lists what it deletes'
     [void](Click '#modal [data-m="go"]'); WaitJobs
     Check (-not (Test-Path "$Sb\downloads\old-unused.zip") -and (Test-Path "$Sb\downloads\ModR1.zip") -and (Test-Path "$Sb\downloads\ModA.zip")) 'disk space: only the unused download was deleted'
+
+    # a wide window: every page keeps one centered column, the header lined up with it; Settings in two columns
+    [void](Invoke-Cdp 'Emulation.setDeviceMetricsOverride' @{ width = 2560; height = 1300; deviceScaleFactor = 0.5; mobile = $false }); Start-Sleep -Milliseconds 500
+    $edges = '(() => { const pg = document.getElementById("page").getBoundingClientRect(), h = document.querySelector("#page .ph-top").getBoundingClientRect(), b = document.querySelector("#page .page-body").getBoundingClientRect(); return [Math.round(h.left - pg.left), Math.round(pg.right - h.right - 12), Math.round(b.left + 28 - h.left), Math.round(b.right - 28 - h.right)]; })()'
+    foreach ($pg in 'settings', 'game', 'library', 'compat') {
+        [void](Js "location.hash = '#/$pg'"); [void](WaitJs '!!document.querySelector("#page .page-body")'); Start-Sleep -Milliseconds 400
+        $e = @(Js $edges)
+        Check ($e.Count -eq 4 -and $e[0] -gt 200 -and [Math]::Abs($e[0] - $e[1]) -le 2 -and [Math]::Abs($e[2]) -le 1 -and [Math]::Abs($e[3]) -le 1) "wide: $pg centered, header and content lined up ($($e -join ' '))"
+    }
+    [void](Js 'location.hash = "#/settings"'); [void](WaitJs '!!document.querySelector(".sx-cols")')
+    $side = '(c => c.length === 2 && c[0].getBoundingClientRect().top === c[1].getBoundingClientRect().top && c[1].getBoundingClientRect().left > c[0].getBoundingClientRect().right)([...document.querySelectorAll(".sx-col")])'
+    Check ((Js $side) -eq $true) 'wide: Settings in two columns'
+    [void](Invoke-Cdp 'Emulation.setDeviceMetricsOverride' @{ width = 1100; height = 900; deviceScaleFactor = 1; mobile = $false }); Start-Sleep -Milliseconds 400
+    Check ((Js $side) -eq $false) 'narrow: Settings in one column'
+    [void](Invoke-Cdp 'Emulation.setDeviceMetricsOverride' @{ width = 1500; height = 1000; deviceScaleFactor = 1; mobile = $false })
     Check (-not @(Get-CdpErrors).Count) "no page errors $(@(Get-CdpErrors) -join ' || ')"
 }
 catch { $script:f++; Write-Host "FAIL (stopped) $($_.Exception.Message)" -ForegroundColor Red }
