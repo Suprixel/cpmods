@@ -28,8 +28,15 @@ $stub = @'
     stages: [{ key: 'start', title: 'Game started', status: 'ok', detail: 'Version 2.50' }, { key: 'cet', title: 'Cyber Engine Tweaks loaded Lua mods', status: window.__settled ? 'ok' : 'run', detail: window.__settled ? '3 mods loaded' : 'Still starting, 1 mods loaded' }, { key: 'end', title: 'Still running', status: 'run', detail: 'Running since now' }],
     mods: [{ name: 'ModF', kinds: ['cet'], status: window.__settled ? 'ok' : 'wait', notes: [{ level: 'info', text: window.__settled ? 'Cyber Engine Tweaks loaded it' : 'Still loading: Cyber Engine Tweaks has not finished yet.' }] }],
     crashes, history: [], untested: [], issues: window.__settled ? [] : [{ level: 'info', title: 'Mods are still loading', detail: 'Cyber Engine Tweaks has not finished yet.' }] });
-  const real = window.fetch;
-  window.fetch = (u, o) => /\/api\/launch/.test(String(u)) ? (window.__launchCalls++, Promise.resolve(new Response(JSON.stringify(launch()), { headers: { 'Content-Type': 'application/json' } }))) : real(u, o);
+  // launches recorded with their mods: ModA on in the 4 that crashed (3 h), off in the others (11 h, one freeze); ModB always on
+  const H = x => new Date(Date.now() - x * 36e5).toISOString().slice(0, 19);
+  const blame = { sets: [['ModA', 'ModB'], ['ModB']],
+    sessions: [[100, 98, 1], [90, 87, 1], [80, 77, 1], [70, 69, 0], [60, 59.5, 0], [50, 49, 0], [40, 37, 1], [30, 29.5, 0]].map(([a, e, s]) => ({ at: H(a), end: H(e), set: s, vanilla: false, bisect: false })),
+    crashes: [[69.02, 'gpu', ['ModA']], [59.52, 'gpu', ['ModB']], [49.02, 'gpu', ['ModB']], [29.52, 'gpu', []], [37.5, 'hang', []]].map(([x, k, s], i) => ({ id: 'b' + i, time: H(x), kind: k, strong: s })),
+    bisects: [{ started: H(20), ended: H(18), scope: ['ModA', 'ModB'], rounds: 3, outcome: 'found', culprit: 'ModA' }] };
+  const real = window.fetch, json = o => Promise.resolve(new Response(JSON.stringify(o), { headers: { 'Content-Type': 'application/json' } }));
+  window.fetch = (u, o) => /\/api\/launch/.test(String(u)) ? (window.__launchCalls++, json(launch())) : /\/api\/blame/.test(String(u)) ? json(blame)
+    : /\/api\/support/.test(String(u)) ? (window.__support = JSON.parse(o.body), json({ dir: 'x', report: 'x/crash-report.md', zip: 'x/crash-logs.zip' })) : real(u, o);
 })();
 '@
 try {
@@ -50,10 +57,18 @@ try {
     [void](Click '[data-act=rep-tab][data-v=crashes]')
     Check (Yes '!!document.querySelector("[data-act=crash-kind][data-v=gpu]") && /GPU crash\s*2/.test(document.querySelector("[data-act=crash-kind][data-v=gpu]").innerText)') 'crashes: a filter per kind with its count'
     Check (Yes '/2 of the last 3 reports: GPU crash/.test(document.getElementById("rep-body").innerText)') 'crashes: the pattern line names the kind that keeps coming back'
+    $bl = 'document.getElementById("rep-blame").innerText'
+    Check (Yes "/Which mods the crashes follow/.test($bl) && /Crashed 4 times in 3 h with it on, once in 11 h with it off/.test($bl)") 'blame: ModA, crashes per hour played on and off'
+    Check (Yes "/under 1%/.test($bl) && /Named in 1 crash report/.test($bl) && /pointed to it too/.test($bl)") 'blame: chance of luck; the crash report and troubleshooting agree'
+    Check (Yes 'document.querySelectorAll("#rep-blame .suspect").length === 1 && !!document.querySelector("#rep-blame .mchip[data-name=ModB]")') 'blame: ModB, on at every launch, only as named in crash reports'
     [void](Click '[data-act=crash-kind][data-v=hang]')
     Check (Yes 'document.querySelectorAll("#rep-body [data-act=open-crash]").length === 1 && /Freeze/.test(document.getElementById("rep-body").innerText)') 'crashes: the Freeze filter shows only the freeze'
+    Check (Yes "/Freeze only/.test($bl) && /Too few crashes to compare yet \(1 crash in 8 launches\)/.test($bl)") 'blame: follows the kind filter'
     [void](Click '[data-act=crash-kind][data-v=all]'); [void](Click '[data-act=crash-group][data-v=kind]')
     Check (Yes 'document.querySelectorAll("#rep-body .lg-head").length === 2') 'crashes: grouped by kind'
+    [void](Save-Shot (Join-Path ([IO.Path]::GetTempPath()) 'cpmods-reports-blame.jpg') 0.6)
+    [void](Click '#rep-blame [data-act=blame-bisect]')
+    Check (Yes '!!document.querySelector("#pane [data-bsel=ModA]:checked") && document.querySelectorAll("#pane [data-bsel]:checked").length === 1') 'blame: Test it with troubleshooting picks ModA'
     [void](Click '#rep-body [data-act=open-crash][data-id="Cyberpunk2077-1"]')
     Check (Yes '/Most likely cause/i.test(document.getElementById("pane").innerText) && /Unknown culprit/.test(document.getElementById("pane").innerText)') 'crash pane: cause with the verdict of Advanced Crash Reporter'
     Check (Yes '!!document.querySelector("#pane .suspect [data-act=issue-off][data-name=ModA]")') 'crash pane: the running mod is a suspect with Turn off'
@@ -62,6 +77,9 @@ try {
     Check (Yes '/memory access error|driver logged an error/.test(document.getElementById("pane").innerText) && /83%/.test(document.getElementById("pane").innerText)') 'crash pane: what Windows logged, graphics memory in use'
     Check (Yes '/Also involved/i.test(document.getElementById("pane").innerText) && /ModD/.test(document.getElementById("pane").innerText)') 'crash pane: the hook is weaker evidence, listed apart'
     Check ([bool](Js 'typeof crashSummary === "undefined"')) 'helpers stay private to the app'
+    [void](Click '#pane [data-act=crash-bundle]')
+    Check (Yes '!!window.__support' 30000) 'crash pane: Full report asks the server for the bundle'
+    Check ([bool](Js 'window.__support.crash === "Cyberpunk2077-1" && /What cpmods suggests trying/.test(window.__support.intro) && /path tracing off/.test(window.__support.intro) && window.__support.kinds.gpu === "GPU crash" && Array.isArray(window.__support.compat)')) 'crash pane: the bundle gets the summary, the steps and the kind names'
     [void](Save-Shot (Join-Path ([IO.Path]::GetTempPath()) 'cpmods-reports-crash.jpg') 0.6)
     $err = @(Get-CdpErrors)
     Check ($err.Count -eq 0) "no page errors ($($err -join ' | '))"

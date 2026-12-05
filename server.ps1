@@ -156,9 +156,11 @@ function Update-GameLean {
     Start-MouseSync
     if ($run -eq $lean.run) { return }
     $lean.run = $run
-    # game started (also from Steam): saves are copied when the mod setup changed; game closed: a launch without mods ends
+    # game started (also from Steam): saves are copied when the mod setup changed; game closed: a launch without mods ends.
+    # Each launch is noted with its mods, to compare launches that crashed with ones that did not
+    try { if ($run) { Set-VanillaSeen; Add-LaunchRecord } else { Close-LaunchRecord } } catch { Write-Note "Launch journal: $($_.Exception.Message)" }
     try {
-        if ($run) { Set-VanillaSeen; if (Test-SaveBackupDue) { [void](Start-CpJob $shared 'saves' 'Copying your saves' @{ op = 'auto' }) } }
+        if ($run) { if (Test-SaveBackupDue) { [void](Start-CpJob $shared 'saves' 'Copying your saves' @{ op = 'auto' }) } }
         elseif ((Get-VanillaState).gameSeen) { [void](Start-CpJob $shared 'vanilla' 'Bringing your mods back' @{ op = 'restore' }) }
     }
     catch { Write-Note "Game watch: $($_.Exception.Message)" }
