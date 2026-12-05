@@ -157,6 +157,9 @@ function global:New-CpWebView {
     $wv.Dock = 'Fill'
     $wv.DefaultBackgroundColor = $W.form.BackColor
     $wv.Visible = -not $W.min
+    # the text size applies from the first paint (the control keeps it until the page starts)
+    $z = $global:CpShared.winZoom
+    if ($z) { $wv.ZoomFactor = [double]$z }
     $cp = [Microsoft.Web.WebView2.WinForms.CoreWebView2CreationProperties]::new()
     $cp.UserDataFolder = $W.udf
     $cp.AdditionalBrowserArguments = $W.args
@@ -164,7 +167,14 @@ function global:New-CpWebView {
     $wv.add_CoreWebView2InitializationCompleted($W.onInit)
     $W.form.Controls.Add($wv)
     # a new page gets 10 s to load before it is trimmed or suspended (minimized, or the game in front)
-    $W.wv = $wv; $W.low = $null; $W.susp = $false; $W.trimAt = [datetime]::UtcNow.AddSeconds(-290); $W.state = ''
+    $W.wv = $wv; $W.low = $null; $W.susp = $false; $W.trimAt = [datetime]::UtcNow.AddSeconds(-290); $W.state = ''; $W.zoom = $z
+}
+# a new page once the old browser process is gone (drawing mode changed, or the page was closed while minimized)
+function global:Start-CpPage {
+    $W = $global:CpW
+    if ($W.old) { $W.old.Dispose(); $W.old = $null }
+    $W.swapping = $false; $W.args = $W.base + $(if ($W.sw) { $W.cpu })
+    New-CpWebView; [void]$W.wv.EnsureCoreWebView2Async($null)
 }
 function global:Clear-CpWinSet($Core) {
     try { $infos = $Core.Environment.GetProcessInfos() } catch { return }
@@ -198,7 +208,7 @@ function Show-CpWindow {
     $sw = -not $S.winGpu -or $S.lean
     $cpu = ' --disable-gpu --disable-gpu-compositing'
     $global:CpW = @{ form = $form; wv = $null; udf = $DataDir; base = $a; cpu = $cpu; args = $a + $(if ($sw) { $cpu }); gpu = $S.winGpu; sw = $sw; swapping = $false; old = $null; swapAt = $null; url = $null
-        onInit = $null; tries = 0; rebuild = $false; why = ''; min = $false; minAt = $null; susp = $false; trimAt = $null; last = 'Normal'; low = $null; freeAt = $null; framed = $false; strip = [Math]::Max(3, [int][Math]::Round(4 * $sc)); state = '' }
+        onInit = $null; tries = 0; rebuild = $false; why = ''; min = $false; minAt = $null; susp = $false; trimAt = $null; last = 'Normal'; low = $null; freeAt = $null; framed = $false; strip = [Math]::Max(3, [int][Math]::Round(4 * $sc)); state = ''; parked = $false; zoom = $null }
 
     $global:CpW.onInit = {
             param($s, $e)
@@ -234,7 +244,7 @@ function Show-CpWindow {
                     param($x, $a)
                     $k = "$($a.ProcessFailedKind)"
                     if ($k -match 'RenderProcess') { try { $global:CpW.wv.CoreWebView2.Reload() } catch { } }
-                    elseif ($k -eq 'BrowserProcessExited' -and -not $global:CpW.swapping) { $global:CpW.why = "WebView2 browser process ended (exit code $($a.ExitCode))"; $global:CpW.rebuild = $true }
+                    elseif ($k -eq 'BrowserProcessExited' -and -not $global:CpW.swapping -and -not $global:CpW.parked) { $global:CpW.why = "WebView2 browser process ended (exit code $($a.ExitCode))"; $global:CpW.rebuild = $true }
                 })
             $S.winPid = $c.BrowserProcessId
             # after a change of drawing mode, back on the page it showed
@@ -250,6 +260,11 @@ function Show-CpWindow {
             if ($min -eq $W.min) { return }
             $W.min = $min; $W.minAt = [datetime]::UtcNow; $W.susp = $false; $W.trimAt = $null
             if ($W.wv) { $W.wv.Visible = -not $min }
+            # page closed while minimized: a new one opens now (at the next tick if the old browser is still leaving)
+            if (-not $min -and $W.parked) {
+                $W.parked = $false; $W.sw = -not $W.gpu -or $global:CpShared.lean; $W.swapping = $true; $W.swapAt = [datetime]::UtcNow
+                if (-not $W.old -or $W.old.HasExited) { Start-CpPage }
+            }
         })
     $form.add_FormClosing({
             $f = $global:CpW.form; $sc = $f.DeviceDpi / 96.0
@@ -279,12 +294,13 @@ function Show-CpWindow {
             # another drawing mode needs another browser process on the same data folder: the old one leaves first (stopped after 15 s)
             if ($W.swapping) {
                 if ($W.old -and -not $W.old.HasExited) { if (($now - $W.swapAt).TotalSeconds -ge 15) { try { $W.old.Kill() } catch { } }; return }
-                if ($W.old) { $W.old.Dispose(); $W.old = $null }
-                $W.swapping = $false; $W.args = $W.base + $(if ($W.sw) { $W.cpu })
-                New-CpWebView; [void]$W.wv.EnsureCoreWebView2Async($null); return
+                Start-CpPage; return
             }
+            if ($W.parked) { if ($S.winProcReq) { $S.winPids = @(); $S.winProcReq = $false }; return }
             $c = $W.wv.CoreWebView2
             if (-not $c) { return }
+            # text size from Settings, Appearance (Ctrl+wheel still zooms until the setting changes again)
+            if ($S.winZoom -and $W.zoom -ne $S.winZoom) { $W.zoom = $S.winZoom; try { $W.wv.ZoomFactor = [double]$S.winZoom } catch { } }
             # the page reloads, so a change for the game waits until nobody looks at the window; the Settings switch applies at once
             $asked = $S.winGpu -ne $W.gpu; $W.gpu = $S.winGpu
             $sw = -not $W.gpu -or $S.lean
@@ -303,6 +319,19 @@ function Show-CpWindow {
             elseif ((-not $W.min -or ($now - $W.minAt).TotalSeconds -ge 3) -and (-not $W.trimAt -or ($now - $W.trimAt).TotalSeconds -ge 300)) {
                 Clear-CpWinSet $c; $S.trimNow = $true; $W.trimAt = $now
                 if ($W.min -and -not $W.susp) { $W.susp = $true; try { [void]$c.TrySuspendAsync() } catch { } }
+            }
+            # Settings, Performance: the page closes after some time minimized (or minimized while the game runs) and frees
+            # all of its memory; showing the window opens it again where it was
+            $pk = "$($S.winPark)"
+            if ($W.min -and $pk -and $pk -ne 'off') {
+                $after = if ($pk -eq 'game') { if ($S.gameRun) { 60 } else { -1 } } elseif ($pk -match '^\d{1,4}$') { 60 * [int]$pk } else { -1 }
+                if ($after -ge 0 -and ($now - $W.minAt).TotalSeconds -ge $after) {
+                    $W.parked = $true; $W.url = "$($c.Source)"
+                    $W.old = try { [Diagnostics.Process]::GetProcessById($c.BrowserProcessId) } catch { $null }
+                    $f.Controls.Remove($W.wv); try { $W.wv.Dispose() } catch { }; $W.wv = $null
+                    $S.winNote = 'Window minimized: its page was closed to free memory'
+                    return
+                }
             }
             if ($S.winProcReq) {
                 try { $S.winPids = @($c.Environment.GetProcessInfos() | ForEach-Object { $_.ProcessId }) } catch { $S.winPids = @($c.BrowserProcessId) }

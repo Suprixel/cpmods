@@ -771,6 +771,74 @@ try {
     }
     else { Write-Host 'T49 skipped: no 7-Zip' }
 
+    Write-Host '--- T50: saves list, playthrough names, protected copies (only when changed, pruned apart)'
+    $sv = (Get-GameLocations).saves
+    $mkSave = { param($n, $pt, $lvl, [int]$age)
+        $d = Join-Path $sv $n; New-Item -ItemType Directory -Force $d | Out-Null
+        'SAV' + $n | Set-Content "$d\sav.dat" -NoNewline; 'PNG' | Set-Content "$d\screenshot.png" -NoNewline
+        @{ Data = @{ metadata = @{ playthroughID = $pt; level = $lvl; lifePath = 'Nomad'; playTime = 3600.5; bodyGender = 'Female'; isModded = $true } } } | ConvertTo-Json -Depth 5 | Set-Content "$d\metadata.9.json"
+        (Get-Item "$d\sav.dat").LastWriteTime = (Get-Date).AddMinutes(-$age) }
+    & $mkSave 'ManualSave-1' 'abc123' 12 30; & $mkSave 'AutoSave-0' 'abc123' 13 10; & $mkSave 'QuickSave-0' 'def456' 3 5
+    New-Item -ItemType Directory -Force "$sv\NotASave" | Out-Null
+    $sl = @(Get-SaveList $sv)
+    $man = $sl | Where-Object name -eq 'ManualSave-1'
+    Check ($sl.Count -eq 3 -and $man.kind -eq 'Manual' -and $man.pt -eq 'abc123' -and $man.level -eq 12 -and $man.life -eq 'Nomad' -and $man.pic -and $man.modded) "T50 save list: $($sl.Count) saves, kind '$($man.kind)', pt '$($man.pt)'"
+    Check ((@($sl | Where-Object name -eq 'QuickSave-0')).kind -eq 'Quick') 'T50 QuickSave kind'
+    $threw = try { Set-Playthrough '..\x' 'bad' $true; $false } catch { $true }
+    Check $threw 'T50 a playthrough id that is not hex is refused'
+    $long = 'L' * 60
+    $pts = Set-Playthrough 'abc123' "  $long`n" $true
+    Check ($pts['abc123'].protect -and $pts['abc123'].label.Length -eq 40) "T50 name trimmed to 40, protect on ($($pts['abc123'].label.Length))"
+    $p1 = Invoke-ProtectedSaveBackup $sv
+    Check ($p1 -and $p1.kind -eq 'protect' -and @($p1.saves).Count -eq 2 -and @($p1.pts) -contains 'abc123') "T50 protected copy holds the 2 saves of that playthrough ($(@($p1.saves).Count))"
+    Check ($null -eq (Invoke-ProtectedSaveBackup $sv)) 'T50 nothing changed: no second copy'
+    Start-Sleep -Milliseconds 1100
+    (Get-Item "$sv\AutoSave-0\sav.dat").LastWriteTime = Get-Date
+    $p2 = Invoke-ProtectedSaveBackup $sv
+    Check ($p2 -and $p2.id -ne $p1.id) 'T50 a changed save: copied again'
+    Start-Sleep -Milliseconds 1100
+    # another job's copy still being written (no info file yet) sorts newest: it must survive this copy's clean-up
+    $busy = Join-Path (Get-SavesBackupDir) '20991231-235959'; New-Item -ItemType Directory -Force "$busy\ManualSave-1" | Out-Null
+    [void](Save-CpSettings @{ saveKeep = 1 })
+    $mt = Backup-Saves 'manual test' $sv
+    Check ((Test-Path -LiteralPath $busy) -and (Test-Path -LiteralPath (Join-Path (Get-SavesBackupDir) $mt.id))) 'T50 keep 1: a copy being written and the new copy both stay'
+    Remove-Item -LiteralPath $busy -Recurse -Force
+    $bk = @(Get-SaveBackups)
+    Check (@($bk | Where-Object kind -eq 'protect').Count -eq 2 -and @($bk | Where-Object { $_.kind -ne 'protect' })[0].reason -eq 'manual test') "T50 an ordinary copy does not prune the protected ones ($(@($bk | Where-Object kind -eq 'protect').Count) protected)"
+    $pts = Set-Playthrough 'abc123' '' $false
+    Check (-not $pts.Contains('abc123')) 'T50 no name and not protected: the entry goes'
+
+    Write-Host '--- T51: settings editor: own and mod-written files, refusals, checks, undo, default, line ends kept'
+    Install-ModArchive $zF ([ordered]@{ name = 'ModF'; version = '1'; source = 'manual' }) | Out-Null
+    $cdir = 'bin\x64\plugins\cyber_engine_tweaks\mods\ModF'
+    '{"a":1}' | Set-Content "$g\$cdir\settings.json" -NoNewline
+    New-Item -ItemType Directory -Force "$g\$cdir\logs" | Out-Null; '{}' | Set-Content "$g\$cdir\logs\x.json"
+    $ef = @(Get-ModEditFiles 'ModF')
+    $own = $ef | Where-Object path -eq "$cdir\config.json"; $wr = $ef | Where-Object path -eq "$cdir\settings.json"
+    Check ($own.own -and $wr -and -not $wr.own -and -not ($ef | Where-Object { $_.path -like '*init.lua' -or $_.path -like '*\logs\*' })) "T51 file list: $(@($ef | ForEach-Object { Split-Path $_.path -Leaf }) -join ', ')"
+    foreach ($bad in "$cdir\init.lua", "$cdir\..\..\..\..\..\..\config.json", 'r6\config\inputUserMappings.xml', "$g\$cdir\config.json") {
+        $threw = try { [void](Read-ModEditFile 'ModF' $bad); $false } catch { $true }
+        Check $threw "T51 refused: $bad"
+    }
+    $threw = try { [void](Save-ModEditFile 'ModF' "$cdir\config.json" '{"v":'); $false } catch { $_.Exception.Message -match 'not valid' }
+    Check ($threw -and (& $cont "$cdir\config.json") -eq '{"v":1}') 'T51 invalid JSON is not saved'
+    $r = Save-ModEditFile 'ModF' "$cdir\config.json" '{"v":2}'
+    Check ((& $cont "$cdir\config.json") -eq '{"v":2}' -and $r.undo) 'T51 valid JSON saved, undo kept'
+    [void](Save-ModEditFile 'ModF' "$cdir\config.json" '' -Undo -Force)
+    Check ((& $cont "$cdir\config.json") -eq '{"v":1}') "T51 undo puts the previous text back: $(& $cont "$cdir\config.json")"
+    [void](Save-ModEditFile 'ModF' "$cdir\config.json" '{"v":' -Force)
+    Check ((& $cont "$cdir\config.json") -eq '{"v":') 'T51 "Save anyway" writes invalid text'
+    $def = Get-ModFileDefault 'ModF' "$cdir\config.json"
+    Check ($def -eq '{"v":1}') "T51 the default comes from the download: '$def'"
+    Check ((Read-ModEditFile 'ModF' "$cdir\config.json").reset -and -not (Read-ModEditFile 'ModF' "$cdir\settings.json").reset) 'T51 Reset offered for the mod''s own file only'
+    Check ($null -eq (Get-ModFileDefault 'ModF' "$cdir\settings.json")) 'T51 a file the mod wrote has no default'
+    [IO.File]::WriteAllBytes("$g\$cdir\settings.json", [byte[]](0xEF, 0xBB, 0xBF) + [Text.Encoding]::UTF8.GetBytes("{`r`n`"a`": 1`r`n}"))
+    [void](Save-ModEditFile 'ModF' "$cdir\settings.json" "{`n`"a`": 2`n}")
+    $by = [IO.File]::ReadAllBytes("$g\$cdir\settings.json"); $tx = [Text.Encoding]::UTF8.GetString($by, 3, $by.Length - 3)
+    Check ($by[0] -eq 0xEF -and $tx -eq "{`r`n`"a`": 2`r`n}") 'T51 BOM and CRLF kept'
+    Check ((Test-EditText 'a.xml' '<a>') -and -not (Test-EditText 'a.xml' '<a/>') -and -not (Test-EditText 'a.json' '{}') -and -not (Test-EditText 'a.ini' 'x')) 'T51 Test-EditText: XML/JSON strict, INI left to the page'
+    Remove-InstalledMod 'ModF'
+
     Write-Host '--- T33: the server refuses requests without the token, from another host or another web page'
     Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'server.ps1') $Sb; Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'ui') $Sb -Recurse
     $env:CPMODS_NOLAUNCH = '1'
@@ -787,7 +855,7 @@ try {
             if ($HostName) { $rq.Headers.Host = $HostName }
             if ($Body) { $rq.Content = [Net.Http.StringContent]::new($Body, [Text.Encoding]::UTF8, 'application/json') }
             $rs = $hc.SendAsync($rq).GetAwaiter().GetResult()
-            [pscustomobject]@{ code = [int]$rs.StatusCode; text = $rs.Content.ReadAsStringAsync().GetAwaiter().GetResult() } }
+            [pscustomobject]@{ code = [int]$rs.StatusCode; text = $rs.Content.ReadAsStringAsync().GetAwaiter().GetResult(); etag = "$($rs.Headers.ETag)" } }
         $tok = @{ 'X-Cp-Token' = "$($info.token)" }
         Check ((& $call 'GET' '/api/state' $tok).code -eq 200) 'T33 with the token: answered'
         foreach ($p in '/api/state', '/api/ping', '/api/modlist') { Check ((& $call 'GET' $p @{}).code -eq 403) "T33 no token: refused ($p)" }
@@ -800,6 +868,31 @@ try {
         # an encoded ..\ is refused by Windows' HTTP layer itself (403/400) before cpmods sees it
         Check ((& $call 'GET' '/..%5Cconfig.json' @{}).code -in 400, 403, 404) 'T33 an encoded ..\ path is not served'
         Check ((& $call 'GET' '/' @{}).text -match [regex]::Escape("$($info.token)")) 'T33 the page itself carries the token (other web pages cannot read it)'
+        Write-Host '--- T52: app files answer 304 when unchanged; last results; save pictures need the token; state waits for a change'
+        $js = & $call 'GET' '/app.js' @{}
+        $js2 = & $call 'GET' '/app.js' @{ 'If-None-Match' = $js.etag }
+        Check ($js.code -eq 200 -and $js.etag -and $js2.code -eq 304 -and -not $js2.text) "T52 ETag: $($js.code) '$($js.etag)' then $($js2.code)"
+        Check ((& $call 'GET' '/api/compat?last=1' $tok).text -eq 'null') 'T52 no compat result yet: null'
+        Check ((& $call 'GET' '/api/last?k=discover' $tok).text -eq 'null') 'T52 no Discover page stored yet: null'
+        [void](& $call 'POST' '/api/last' $tok '{"k":"discover","sig":"s1","items":[{"modId":1}],"total":1}')
+        Check (((& $call 'GET' '/api/last?k=discover' $tok).text | ConvertFrom-Json).sig -eq 's1') 'T52 the Discover first page comes back'
+        Check ((& $call 'GET' '/api/last?k=other' $tok).code -ge 400) 'T52 other keys refused'
+        Check ((& $call 'GET' '/api/savepic?n=ManualSave-1' @{}).code -eq 403) 'T52 save picture without the token: refused'
+        Check ((& $call 'GET' "/api/savepic?n=ManualSave-1&t=$($info.token)" @{}).text -eq 'PNG') 'T52 save picture with the token'
+        Check ((& $call 'GET' "/api/savepic?n=..%5C..%5Cconfig&t=$($info.token)" @{}).code -ge 400) 'T52 save picture: a path is refused'
+        $sv1 = (& $call 'GET' '/api/saves' $tok).text | ConvertFrom-Json
+        Check (@($sv1.saves).Count -eq 3) "T52 /api/saves lists the saves ($(@($sv1.saves).Count))"
+        $st0 = (& $call 'GET' '/api/state' $tok).text | ConvertFrom-Json
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $w1 = & $call 'GET' "/api/state?have=$($st0.sig)&wait=2" $tok
+        Check ($w1.text -match '"same":true' -and $sw.ElapsedMilliseconds -ge 1500 -and $sw.ElapsedMilliseconds -lt 8000) "T52 nothing changed: answered 'same' after the wait ($($sw.ElapsedMilliseconds) ms)"
+        $sw.Restart()
+        $rq = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, "$base/api/state?have=$($st0.sig)&wait=20"); [void]$rq.Headers.TryAddWithoutValidation('X-Cp-Token', "$($info.token)")
+        $pending = $hc.SendAsync($rq)
+        Start-Sleep -Milliseconds 800
+        [void](& $call 'POST' '/api/settings' $tok '{"launchMode":"direct"}')
+        $w2 = $pending.GetAwaiter().GetResult().Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        Check ($w2 -notmatch '"same":true' -and $w2 -match '"sig"' -and $sw.ElapsedMilliseconds -lt 10000) "T52 a change answers the waiting request early ($($sw.ElapsedMilliseconds) ms)"
         [void](& $call 'POST' '/api/system' $tok '{"op":"quit"}')
         Check ($srv.WaitForExit(15000)) 'T33 quit with the token stops it'
     }

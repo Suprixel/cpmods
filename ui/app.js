@@ -129,7 +129,7 @@
   let prefsMoved = false;
   const prefs = loadPrefs();
   const S = {
-    st: null, offline: false, booted: false, sig: '', page: prefs.page || 'discover',
+    st: null, offline: false, booted: false, sig: '', page: prefs.page || 'discover', optim: {},
     pane: null, paneMin: false, paneMinScroll: 0, lb: null, cats: null, jobsSeen: null,
     b: Object.assign({ q: '', sort: 'endorsements', cat: '', tag: '', compat: 'likely', hideTr: true, hideAdult: true, hideCheats: true, hideCosmetic: false, hideMine: false, view: 'grid' }, prefs.b || {},
       { modders: null, mq: null, mseq: 0, mine: 0, items: [], offset: 0, total: 0, hidden: 0, loading: false, loaded: false, end: false, err: null, seq: 0, rendered: 0, renderSeq: -1 }),
@@ -166,6 +166,8 @@
       theme: prefs.theme && prefs.theme !== 'yellow' ? prefs.theme : undefined, custom: prefs.custom || undefined, themeVars: prefs.themeVars || undefined,
       bg: prefs.bg && prefs.bg !== 'match' ? prefs.bg : undefined, customBg: prefs.customBg || undefined,
       perf: prefs.perf || undefined, hideIssues: prefs.hideIssues && prefs.hideIssues.length ? prefs.hideIssues : undefined,
+      hold: prefs.hold && Object.keys(prefs.hold).length ? prefs.hold : undefined, dSeen: prefs.dSeen || undefined,
+      zoom: prefs.zoom && prefs.zoom !== 1 ? prefs.zoom : undefined, nav: prefs.nav === 'top' ? 'top' : undefined, corners: prefs.corners === 'angular' ? 'angular' : undefined, tint: ['subtle', 'vivid'].includes(prefs.tint) ? prefs.tint : undefined,
     });
     clearTimeout(prefsTimer);
     prefsTimer = setTimeout(flushPrefs, 400);
@@ -181,7 +183,7 @@
   }
 
   // ---------- performance: picture limits and light mode while the game runs ----------
-  const PERF_DEF = { pics: 'large', maxPics: 48, galMax: 12, vidMax: 4, descPics: true, fx: true, lean: true, window: 'app', gpu: true, mouse: 0 };
+  const PERF_DEF = { pics: 'large', maxPics: 48, galMax: 12, vidMax: 4, descPics: true, fx: true, lean: true, window: 'app', gpu: true, mouse: 0, park: 'off', cv: true };
   const perf = () => Object.assign({}, PERF_DEF, prefs.perf || {});
   // decoded size in MB (width x height x 4 bytes), measured on Nexus and YouTube files
   const PIC_MB = { large: 622 * 349 * 4 / 1048576, small: 385 * 216 * 4 / 1048576, full: 1600 * 900 * 4 / 1048576, yt: 480 * 360 * 4 / 1048576, ytSmall: 320 * 180 * 4 / 1048576 };
@@ -199,8 +201,10 @@
       return o;
     }
     function onIx(es) { for (const e of es) { if (e.isIntersecting) { near.add(e.target); load(e.target); } else near.delete(e.target); } trim(); }
-    function load(i) { if (paused || isOn(i)) return; i.src = i.dataset.src; live.add(i); warm.add(i.dataset.src); }
+    // a big tile picture shows its small copy blurred behind it until it arrives (dropped then, so it is not kept decoded)
+    function load(i) { if (paused || isOn(i)) return; if (i.dataset.ph && !i.classList.contains('in')) i.parentElement.style.setProperty('--ph', `url("${i.dataset.ph}")`); i.src = i.dataset.src; live.add(i); warm.add(i.dataset.src); }
     function unload(i) {
+      i.classList.remove('in'); if (i.dataset.ph) i.parentElement.style.removeProperty('--ph');
       // descriptions flow around their pictures: keep the box so the text does not jump
       if (i.classList.contains('bbimg') && !i.style.height && i.offsetHeight > 1) { i.style.width = i.offsetWidth + 'px'; i.style.height = i.offsetHeight + 'px'; }
       i.src = BLANK; live.delete(i);
@@ -219,9 +223,12 @@
     function add(i) { if (watched.has(i)) return; watched.add(i); if (isOn(i)) live.add(i); i._io = observer(i); i._io.observe(i); }
     function scan(n) { if (n.nodeType !== 1) return; if (n.tagName === 'IMG') { if (n.dataset.src) add(n); } else n.querySelectorAll('img[data-src]').forEach(add); }
     new MutationObserver(ms => { for (const m of ms) m.addedNodes.forEach(scan); if (watched.size > 400) sweep(); }).observe(document.body, { childList: true, subtree: true });
+    // a picture fades in when it arrives (load does not bubble, so capture)
+    document.addEventListener('load', e => { const t = e.target; if (t.tagName === 'IMG' && t.dataset.src && isOn(t)) { t.classList.add('in'); if (t.dataset.ph) t.parentElement.style.removeProperty('--ph'); } }, true);
     return {
-      // src as well when the picture is already shown somewhere, so re-renders do not flash
-      attr: u => `data-src="${h(u)}" src="${!paused && warm.has(u) ? h(u) : BLANK}" decoding="async"`,
+      // src as well when the picture is already shown somewhere, so re-renders do not flash (nor fade again).
+      // ph: a small copy shown blurred while it loads
+      attr: (u, ph) => { const w = !paused && warm.has(u); return `data-src="${h(u)}" src="${w ? h(u) : BLANK}"${w ? ' class="in"' : ''}${ph && ph !== u ? ` data-ph="${h(cssUrl(ph))}"` : ''} decoding="async"`; },
       pause(on) { paused = on; if (on) { for (const i of [...live]) unload(i); warm.clear(); } else for (const i of watched) if (i.isConnected && near.has(i)) load(i); },
       free() { for (const i of [...live]) if (!near.has(i)) unload(i); sweep(); },
       get paused() { return paused; },
@@ -229,13 +236,13 @@
       stats() { sweep(); let n = 0, b = 0; for (const i of live) if (i.complete && i.naturalWidth > 1) { n++; b += i.naturalWidth * i.naturalHeight * 4; } return { n, mb: b / 1048576 }; },
     };
   })();
-  function applyPerfClasses() { const P = perf(), r = document.documentElement; r.classList.toggle('nofx', !P.fx); r.classList.toggle('pics-off', P.pics === 'off'); }
+  function applyPerfClasses() { const P = perf(), r = document.documentElement; r.classList.toggle('nofx', !P.fx); r.classList.toggle('pics-off', P.pics === 'off'); r.classList.toggle('cv', P.cv !== false); }
   function applyPerf(key) {
     applyPerfClasses(); applyLean(); IMG.trim();
     if (S.pane) renderPane();
     if (S.page === 'settings') renderPage();
     const later = key === 'window';
-    toast('Saved', later ? 'Applies the next time cpmods opens.' : key === 'gpu' ? 'The window reloads to apply it.' : '', 'ok', later || key === 'gpu' ? 4000 : 1500);
+    toast('Saved', later ? 'Applies the next time cpmods opens.' : key === 'gpu' ? 'The window reloads to apply it.' : key === 'park' && perf().park !== 'off' ? 'Applies the next time you minimize the window.' : '', 'ok', later || key === 'gpu' ? 4000 : 1500);
   }
   // light mode while the game runs: Reports page, every picture unloaded, slower refresh (the server lowers itself too)
   function applyLean() {
@@ -380,7 +387,35 @@
     const tcard = t => `<label class="theme-opt${cur === t.id ? ' on' : ''}" data-theme-opt="${t.id}"><input type="radio" name="theme" value="${t.id}"${cur === t.id ? ' checked' : ''}>${swHtml(swatchOf(t))}<span class="theme-name">${h(t.name)}</span><span class="theme-sub">${h(t.sub)}</span></label>`;
     const bcard = b => `<label class="theme-opt${bg === b.id ? ' on' : ''}" data-bg-opt="${b.id}"><input type="radio" name="bg" value="${b.id}"${bg === b.id ? ' checked' : ''}>${swHtml(bgSwatch(b))}<span class="theme-name">${h(b.name)}</span><span class="theme-sub">${h(b.sub)}</span></label>`;
     return `<div class="sub-label">Color</div><div class="themes" role="radiogroup" aria-label="Color">${THEMES.map(tcard).join('')}</div>${pickerHtml('cw')}
-      <div class="sub-label">Background</div><div class="themes" role="radiogroup" aria-label="Background">${BGS.map(bcard).join('')}</div>${bg === 'custom' ? pickerHtml('bw') : ''}`;
+      <div class="sub-label">Background</div><div class="themes" role="radiogroup" aria-label="Background">${BGS.map(bcard).join('')}</div>${bg === 'custom' ? pickerHtml('bw') : ''}
+      <div class="sub-label">Layout</div><div class="look-rows">${Object.entries(LOOK).map(([k, x]) => `<div class="setting look-row"><div class="setting-text"><b>${x.l}</b><span>${x.t}</span></div>${k === 'zoom'
+        ? `<select data-look="zoom" aria-label="${x.l}">${opt(x.list, lookOf('zoom'))}</select>`
+        : `<div class="seg" role="radiogroup" aria-label="${x.l}">${x.list.map(([v, l]) => `<button data-act="look" data-k="${k}" data-v="${v}" class="${lookOf(k) === v ? 'on' : ''}" role="radio" aria-checked="${lookOf(k) === v}">${l}</button>`).join('')}</div>`}</div>`).join('')}</div>`;
+  }
+  // layout choices: text size (zoom), navigation, corners, color strength
+  const LOOK = {
+    zoom: { l: 'Text size', t: 'Everything grows with it.', list: [[0.9, 'Small'], [1, 'Normal'], [1.1, 'Large'], [1.25, 'Larger'], [1.4, 'Largest']], def: 1 },
+    nav: { l: 'Navigation', t: 'Pages listed on the left, or in one bar on top (more room for lists).', list: [['side', 'Side bar'], ['top', 'Top bar']], def: 'side' },
+    corners: { l: 'Corners', t: 'Rounded, or cut corners like the menus in the game.', list: [['rounded', 'Rounded'], ['angular', 'Angular']], def: 'rounded' },
+    tint: { l: 'Color strength', t: 'How much color cards, badges and highlights get.', list: [['subtle', 'Subtle'], ['normal', 'Normal'], ['vivid', 'Vivid']], def: 'normal' },
+  };
+  const lookOf = k => { const v = prefs[k]; return LOOK[k].list.some(x => x[0] === v) ? v : LOOK[k].def; };
+  function setLook(k, v) {
+    if (!LOOK[k]) return;
+    if (k === 'zoom') v = +v;
+    if (!LOOK[k].list.some(x => x[0] === v)) return;
+    prefs[k] = v === LOOK[k].def ? undefined : v;
+    savePrefs(); applyLook();
+    if (S.page === 'settings') renderPage();
+  }
+  function applyLook() {
+    const r = document.documentElement, at = (k, v) => v ? r.setAttribute(k, v) : r.removeAttribute(k);
+    at('data-nav', lookOf('nav') === 'top' ? 'top' : '');
+    at('data-corners', lookOf('corners') === 'angular' ? 'angular' : '');
+    at('data-tint', lookOf('tint') === 'normal' ? '' : lookOf('tint'));
+    // the built-in window zooms itself (server -> ZoomFactor, sharper); a browser tab gets CSS zoom
+    if (!(window.chrome && window.chrome.webview)) r.style.zoom = lookOf('zoom') === 1 ? '' : lookOf('zoom');
+    applySide(); renderSideFoot(); syncTitlebar(); layoutPane();
   }
   function pickerHtml(k) {
     const P = PICKERS[k], hex = P.cur(), cw = S[k] || cwOf(hex, k);
@@ -628,8 +663,8 @@
       <button class="side-toggle" data-act="side-toggle" title="${prefs.sideMin ? 'Expand' : 'Collapse'} the sidebar (Ctrl+B)" aria-label="${prefs.sideMin ? 'Expand' : 'Collapse'} the sidebar">${ic(prefs.sideMin ? 'sidemax' : 'sidemin')}<span>Collapse</span></button>`;
     setHtml($('#sidefoot'), html);
   }
-  function applySide() { $('.app').classList.toggle('side-min', !!prefs.sideMin); }
-  function toggleSide() { prefs.sideMin = !prefs.sideMin; savePrefs(); applySide(); renderSideFoot(); layoutPane(); syncTitlebar(); }
+  function applySide() { $('.app').classList.toggle('side-min', !!prefs.sideMin && prefs.nav !== 'top'); }
+  function toggleSide() { if (prefs.nav === 'top') return; prefs.sideMin = !prefs.sideMin; savePrefs(); applySide(); renderSideFoot(); layoutPane(); syncTitlebar(); }
   function renderBanner() {
     const st = S.st, g = st && st.game, bn = [];
     if (S.offline) bn.push('<div class="banner bad">cpmods is not running. Reopen it from the "Cyberpunk Mods" shortcut.</div>');
@@ -813,8 +848,11 @@
     S.page = page; S.pane = null; savePrefs();
     renderNav(); renderBanner(); renderPage(); renderPane(); markSelection();
     $('#page').scrollTop = 0;
+    fadeIn($('#page'));
     setEntry(true);
   }
+  // a short fade when another page opens (CSS skips it with effects off, in light mode and with reduced motion)
+  function fadeIn(el) { el.classList.remove('page-in'); void el.offsetWidth; el.classList.add('page-in'); }
   function renderPage() {
     const el = $('#page');
     if (S.page === 'discover') return pageDiscover(el);
@@ -833,6 +871,9 @@
   const chip = (id, label, on, attr) => `<label class="chip${on ? ' on' : ''}"><input type="checkbox" ${attr || 'data-chip'}="${id}"${on ? ' checked' : ''}>${h(label)}</label>`;
   function pageDiscover(el) {
     const b = S.b, p = patch();
+    // "new since your last visit" compares with the visit before this session; each visit moves the mark
+    if (b.since === undefined) b.since = +prefs.dSeen || 0;
+    prefs.dSeen = Math.floor(Date.now() / 1000); savePrefs();
     const cats = [['', 'All categories']].concat((S.cats || []).map(c => [c, c]));
     el.innerHTML = `
       <header class="page-head">
@@ -878,6 +919,7 @@
     return f;
   }
   const modSort = b => [{ [b.sort === 'relevance' && !b.q.trim() ? 'endorsements' : b.sort]: { direction: 'DESC' } }];
+  const discSig = b => JSON.stringify([b.q.trim(), b.sort, b.cat, b.tag, b.compat, b.hideTr, b.hideAdult, b.hideCheats, b.hideCosmetic, b.hideMine, patch().epoch]);
 
   async function loadBrowse(reset) {
     const b = S.b;
@@ -887,10 +929,16 @@
     const seq = b.seq;
     b.loading = true;
     renderResults(reset);
+    // first page after a start: the one shown last time (same filters) while Nexus answers
+    if (reset && !b.lastTried) {
+      b.lastTried = true;
+      api('/api/last?k=discover').then(l => { if (l && l.sig === discSig(b) && seq === b.seq && b.loading && !b.items.length && Array.isArray(l.items)) { b.items = l.items; b.total = +l.total || 0; b.stale = true; renderResults(true); } }).catch(() => { /* none yet */ });
+    }
     try {
       const d = await gql(`query($f: ModsFilter, $s: [ModsSort!], $o: Int, $c: Int) { mods(filter: $f, sort: $s, offset: $o, count: $c) { totalCount nodes { ${MOD_FIELDS} ${REQ_FIELDS} } } }`, { f: modFilter(b), s: modSort(b), o: b.offset, c: PAGE });
       if (seq !== b.seq) return;
-      const nodes = (d.mods && d.mods.nodes) || [];
+      const nodes = (d.mods && d.mods.nodes) || [], first = b.offset === 0;
+      if (b.stale) { b.items = []; b.stale = false; b.rendered = 0; b.renderSeq = -1; }
       b.total = (d.mods && d.mods.totalCount) || 0;
       b.offset += nodes.length;
       b.end = nodes.length < PAGE || b.offset >= b.total;
@@ -899,7 +947,8 @@
       const seen = new Set(b.items.map(m => m.modId));
       b.items.push(...keep.filter(m => !seen.has(m.modId)));
       b.loaded = true;
-    } catch (e) { if (seq !== b.seq) return; b.err = e.message; }
+      if (first && !b.q.trim()) api('/api/last', { k: 'discover', sig: discSig(b), total: b.total, items: b.items.slice(0, PAGE) }).catch(() => { /* not kept */ });
+    } catch (e) { if (seq !== b.seq) return; b.stale = false; b.err = e.message; }
     b.loading = false;
     renderResults(false);
   }
@@ -916,7 +965,8 @@
     else box.innerHTML = `<div class="${wrapCls}">${b.items.map(card).join('')}</div>`;
     b.rendered = b.items.length; b.renderSeq = b.items.length ? b.seq : -1;
     const parts = [];
-    if (b.loading && b.items.length) parts.push('<span class="spin"></span><span>Loading more</span>');
+    if (b.loading && b.stale) parts.push('<span class="spin"></span><span>As on your last visit; refreshing from Nexus</span>');
+    else if (b.loading && b.items.length) parts.push('<span class="spin"></span><span>Loading more</span>');
     else if (b.err && b.items.length) parts.push(`<span class="err">${h(b.err)}</span><button class="btn sm" data-act="b-more">Retry</button>`);
     else if (!b.end && b.loaded) parts.push('<button class="btn" data-act="b-more">Load more</button>');
     if (b.loaded) parts.push(`<span class="dim">${fmtNum(b.total)} mods${b.hidden ? ` &middot; ${b.hidden} unverified hidden (<button class="link-btn" data-act="b-compat" data-v="all">show</button>)` : ''}${b.mine ? ` &middot; ${b.mine} you have hidden` : ''}</span>`);
@@ -943,18 +993,28 @@
   }
   // tile picture by the Performance setting: large, small or none
   function tilePic(m) { const p = perf().pics; return p === 'off' ? '' : p === 'small' ? (m.thumbnailUrl || m.thumbnailLargeUrl) : (m.thumbnailLargeUrl || m.thumbnailUrl); }
+  // added or updated on Nexus since your previous visit to Discover (nothing on the very first one)
+  function newSince(m) {
+    const t = S.b.since;
+    if (!t) return '';
+    const c = toDate(m.createdAt), u = toDate(m.updatedAt);
+    return c && c / 1000 > t ? 'new' : u && u / 1000 > t ? 'upd' : '';
+  }
+  const newBadge = m => { const k = newSince(m); return k ? `<span class="newdot ${k}" title="${k === 'new' ? 'Added' : 'Updated'} since your last visit">${k === 'new' ? 'New' : 'Updated'}</span>` : ''; };
   function modTile(m) {
+    known(m);
     const img = tilePic(m), key = 'mod:' + (+m.modId);
     return `<article class="tile${selKey() === key ? ' selected' : ''}" data-act="open-mod" data-id="${+m.modId}" data-sel="${key}" tabindex="0">
-      <div class="tile-img">${img ? `<img ${IMG.attr(img)} alt="">` : `<div class="noimg">${perf().pics === 'off' ? '' : 'No image'}</div>`}<div class="tile-flags">${compatPill(compatOf(m))}${statusPill(modStatus(m.modId))}</div></div>
+      <div class="tile-img">${img ? `<img ${IMG.attr(img, perf().pics === 'large' ? m.thumbnailUrl : null)} alt="">` : `<div class="noimg">${perf().pics === 'off' ? '' : 'No image'}</div>`}<div class="tile-flags">${compatPill(compatOf(m))}${statusPill(modStatus(m.modId))}</div>${newBadge(m)}</div>
       <div class="tile-body"><div class="tile-title">${h(decode(m.name))}</div><div class="tile-meta">${byHtml(m)}${m.modCategory ? ' &middot; ' + h(m.modCategory.name) : ''}</div>
       <p class="tile-sum">${h(stripBB(m.summary))}</p><div class="tile-foot">${stats(m)}</div></div></article>`;
   }
   function modRow(m) {
+    known(m);
     const img = perf().pics === 'off' ? '' : m.thumbnailUrl || m.thumbnailLargeUrl, key = 'mod:' + (+m.modId);
     return `<div class="row${selKey() === key ? ' selected' : ''}" data-act="open-mod" data-id="${+m.modId}" data-sel="${key}" tabindex="0">
       ${img ? `<img class="row-thumb" ${IMG.attr(img)} alt="">` : '<div class="row-thumb"></div>'}
-      <div class="row-main"><div class="row-title"><span class="t">${h(decode(m.name))}</span>${compatPill(compatOf(m))}${statusPill(modStatus(m.modId))}</div><div class="row-sub"><span class="row-by">${byHtml(m)}</span> ${h(stripBB(m.summary))}</div></div>
+      <div class="row-main"><div class="row-title"><span class="t">${h(decode(m.name))}</span>${newBadge(m)}${compatPill(compatOf(m))}${statusPill(modStatus(m.modId))}</div><div class="row-sub"><span class="row-by">${byHtml(m)}</span> ${h(stripBB(m.summary))}</div></div>
       <div class="row-stats">${stats(m)}</div></div>`;
   }
 
@@ -1039,11 +1099,53 @@
     const st = S.st, fwNames = new Set(st.frameworks.map(f => f.name));
     const on = st.mods.map(m => Object.assign({}, m, { on: true, fw: fwNames.has(m.name) || /^github:/.test(m.source || ''), kinds: arr(m.kinds) }));
     const off = st.disabled.map(d => Object.assign({}, d, { on: false, fw: false, kinds: arr(d.kinds) }));
-    return on.concat(off).sort((a, b) => a.name.localeCompare(b.name));
+    const all = on.concat(off).sort((a, b) => a.name.localeCompare(b.name));
+    // a switch just flipped shows its new state at once, until the state agrees (onState) or the job fails
+    for (const x of all) { const o = S.optim[x.name]; if (o) { x.on = o.on; x.busy = true; } }
+    return all;
   }
-  // the newer file the last check found, until the mod is on it; frameworks compare versions
-  const upOf = m => { const u = S.lib.updates && S.lib.updates[m.name]; return u && +u.fileId !== +m.fileId ? u : null; };
-  const fwOf = m => m.fw ? (S.lib.fw || []).find(x => x.name === m.name && x.update && x.latest !== m.version) || null : null;
+  // the newer file the last check found, until the mod is on it; frameworks compare versions.
+  // "Keep this version" skips that one file (or framework version): a newer one shows again
+  const heldOf = m => (prefs.hold || {})[m.name] || null;
+  const rawUpOf = m => { const u = S.lib.updates && S.lib.updates[m.name]; return u && +u.fileId !== +m.fileId ? u : null; };
+  const rawFwOf = m => m.fw ? (S.lib.fw || []).find(x => x.name === m.name && x.update && x.latest !== m.version) || null : null;
+  const upOf = m => { const u = rawUpOf(m), k = heldOf(m); return u && !(k && +k.f === +u.fileId) ? u : null; };
+  const fwOf = m => { const u = rawFwOf(m), k = heldOf(m); return u && !(k && k.v === u.latest) ? u : null; };
+  // the update being skipped right now, for the "Kept at" pill
+  const skippedOf = m => { const k = heldOf(m), u = rawUpOf(m), f = rawFwOf(m); return k && u && +k.f === +u.fileId ? u.version : k && f && k.v === f.latest ? f.latest : null; };
+  function holdVersion(name, on, pick) {
+    const m = findItem(name);
+    if (!m) return;
+    const hold = Object.assign({}, prefs.hold || {});
+    if (on) { const u = rawUpOf(m), f = rawFwOf(m); if (!pick && !u && !f) return; hold[name] = pick || (u ? { f: +u.fileId, v: u.version } : { v: f.latest }); }
+    else delete hold[name];
+    prefs.hold = hold; savePrefs();
+    if (S.page === 'library') renderLibBody();
+    if (S.pane) renderPane();
+    renderNav();
+    toast(on ? `Keeping ${name} as it is` : `Updates for ${name} show again`, on ? `Version ${hold[name].v || '?'} is skipped; a newer one shows again.` : '', 'ok', 3500);
+  }
+  // Nexus mods the installed ones list as requirements (fetchMeta), and what removing one would leave unused
+  const reqIdsOf = m => { const x = metaOf(m); return x && Array.isArray(x.r) ? x.r : null; };
+  const needers = (id, skip) => libItems().filter(y => !skip.has(y.name) && +y.modId !== +id && (reqIdsOf(y) || []).includes(+id));
+  function orphansOf(m) {
+    const items = libItems(), gone = new Set([m.name]), out = [];
+    for (let more = true; more;) {
+      more = false;
+      const wanted = new Set(items.filter(x => gone.has(x.name)).flatMap(x => reqIdsOf(x) || []));
+      for (const x of items) {
+        if (gone.has(x.name) || x.fw || !x.modId || !wanted.has(+x.modId) || needers(x.modId, gone).length) continue;
+        gone.add(x.name); out.push(x); more = true;
+      }
+    }
+    return out;
+  }
+  // modder resources (libraries) no installed mod needs; null while a mod's requirements are not looked up yet
+  function unusedLib() {
+    const items = libItems();
+    if (items.some(y => y.modId && srcOf(y) === 'nexus' && !reqIdsOf(y))) return null;
+    return items.filter(x => !x.fw && x.modId && (metaOf(x) || {}).c === 'Modders Resources' && !needers(x.modId, new Set([x.name])).length);
+  }
   const inQueue = fid => S.st.queue.some(q => !q.done && +q.fileId === +fid);
   const hasUpdate = m => !!(upOf(m) || fwOf(m));
   // updates that can go in a batch (not queued already)
@@ -1099,6 +1201,7 @@
     else if (L.filter === 'upd') items = items.filter(hasUpdate);
     else if (L.filter === 'new') items = items.filter(isNewSinceLaunch);
     else if (L.filter === 'prob') items = items.filter(libProblem);
+    else if (L.filter === 'unused') { const u = new Set((unusedLib() || []).map(x => x.name)); items = items.filter(m => u.has(m.name)); }
     if (L.kind) items = items.filter(m => { const k = m.kinds || []; return k.includes(L.kind) || (L.kind === 'native' && k.includes('loader')) || (L.kind === 'config' && k.includes('plugindata')); });
     if (L.src) items = items.filter(m => srcOf(m) === L.src);
     if (q) items = items.filter(m => { const x = metaOf(m); return (m.name + ' ' + (x ? x.n + ' ' + x.a : '')).toLowerCase().includes(q); });
@@ -1132,12 +1235,14 @@
     const pb = $('#page [data-tool="profiles"]');
     if (pb) setHtml(pb, ic('collections') + (S.st.profile ? `Profile: ${h(S.st.profile)}` : 'Profiles'));
     const all = libItems(), L = S.lib;
-    const n = { all: all.length, mods: all.filter(m => !m.fw).length, fw: all.filter(m => m.fw).length, off: all.filter(m => !m.on).length, upd: all.filter(hasUpdate).length, nw: all.filter(isNewSinceLaunch).length, prob: all.filter(libProblem).length };
-    const segs = [['all', 'All', n.all], ['mods', 'Mods', n.mods], ['fw', 'Frameworks', n.fw], ['off', 'Disabled', n.off], ['upd', 'Updates', L.updates ? n.upd : '?'], ['new', 'New', n.nw], ['prob', 'Problems', n.prob]];
+    const un = unusedLib();
+    const n = { all: all.length, mods: all.filter(m => !m.fw).length, fw: all.filter(m => m.fw).length, off: all.filter(m => !m.on).length, upd: all.filter(hasUpdate).length, nw: all.filter(isNewSinceLaunch).length, prob: all.filter(libProblem).length, un: un ? un.length : '?' };
+    const segs = [['all', 'All', n.all], ['mods', 'Mods', n.mods], ['fw', 'Frameworks', n.fw], ['off', 'Disabled', n.off], ['upd', 'Updates', L.updates ? n.upd : '?'], ['new', 'New', n.nw], ['prob', 'Problems', n.prob], ['unused', 'Unused', n.un]];
+    if (!un) fetchMeta(all.filter(y => y.modId && srcOf(y) === 'nexus').map(y => +y.modId)).then(() => { if (S.page === 'library' && unusedLib() && !typing()) renderLibBody(); });
     body.innerHTML = `
       <div class="statusline" id="lib-sum"></div>
       <div class="lib-tools">
-        <div class="toolbar"><div class="seg" role="group" aria-label="Show">${segs.map(([v, l, c]) => `<button data-act="lib-filter" data-v="${v}" class="${L.filter === v ? 'on' : ''}" title="${{ new: 'Installed after your last launch: not tested in game yet', prob: 'Can crash the game, had a problem on the last launch, or named in a crash report' }[v] || l}">${l} <span class="n">${c}</span></button>`).join('')}</div>
+        <div class="toolbar"><div class="seg" role="group" aria-label="Show">${segs.map(([v, l, c]) => `<button data-act="lib-filter" data-v="${v}" class="${L.filter === v ? 'on' : ''}" title="${{ new: 'Installed after your last launch: not tested in game yet', prob: 'Can crash the game, had a problem on the last launch, or named in a crash report', unused: 'Modder resources (libraries) that none of your mods needs any more' }[v] || l}">${l} <span class="n">${c}</span></button>`).join('')}</div>
           <span class="spacer"></span><div class="seg icons" role="group" aria-label="View">${[['list', 'List'], ['map', 'Folder map: where each mod sits in the game folder']].map(([v, tip]) => `<button data-act="lib-view" data-v="${v}" class="${L.view === v ? 'on' : ''}" title="${tip}">${ic(v)}<span>${v === 'list' ? 'List' : 'Map'}</span></button>`).join('')}</div></div>
         <div class="toolbar">
           <div class="searchbar sm">${ic('search')}<input type="search" id="lib-q" placeholder="Filter by name or modder   ( / )" value="${h(L.q)}" aria-label="Filter by name or modder"></div>
@@ -1176,7 +1281,7 @@
     }
     // Updates view: tick the ones to update, then one button for all of them
     const bat = L.filter === 'upd' ? batchable() : [], sel = bat.filter(m => L.updSel[m.name] !== false);
-    const bar = bat.length ? `<div class="action-card" style="margin-bottom:12px"><div class="action-row"><label class="check-row" style="flex:none" title="Select all"><input type="checkbox" class="check" id="upd-all"${sel.length === bat.length ? ' checked' : ''} aria-label="Select all updates"></label>
+    const bar = bat.length ? `<div class="action-card tint-info" style="margin-bottom:12px"><div class="action-row"><label class="check-row" style="flex:none" title="Select all"><input type="checkbox" class="check" id="upd-all"${sel.length === bat.length ? ' checked' : ''} aria-label="Select all updates"></label>
       <div class="action-file"><b>${sel.length} of ${plural(bat.length, 'update')} selected</b><span>A restore point is made first.${bat.some(m => !fwOf(m)) ? ' Each Nexus file needs one "Slow download" click; the next page opens by itself.' : ''}</span></div>
       <button class="btn primary" data-act="upd-batch"${sel.length ? '' : ' disabled'}>${ic('refresh')}${sel.length === bat.length ? 'Update all' : `Update ${sel.length} selected`}</button></div></div>` : '';
     const g = L.group || '';
@@ -1192,31 +1297,40 @@
   function libRow(m) {
     const src = srcOf(m), nx = String(m.source || '').match(/nexus:(\d+)/);
     const up = upOf(m), fwu = fwOf(m), queued = up && inQueue(up.fileId);
-    const cr = crashIssues(m.name), isNew = isNewSinceLaunch(m), lb = launchBad(m.name), x = metaOf(m);
+    const cr = crashIssues(m.name), isNew = isNewSinceLaunch(m), lb = launchBad(m.name), x = metaOf(m), kept = skippedOf(m);
     const pills = [m.fw ? '<span class="pill">Framework</span>' : '', src === 'adopted' ? '<span class="pill muted" title="Installed before cpmods; removing sends its files to the Recycle Bin">Existing files</span>' : '',
       isNew ? '<span class="pill info" title="Installed after your last launch: not tested in game yet">New</span>' : '',
       cr.length ? `<span class="pill bad" title="${h(cr.map(i => i.title).join('\n'))}&#10;Details on the Compatibility page.">May crash</span>` : '',
       lb ? `<span class="pill ${lb === 'error' ? 'bad' : 'warn'}" title="Details on the Reports page">${lb === 'error' ? 'Problem' : 'Check'} on last launch</span>` : '', crashSuspect(m.name) ? '<span class="pill bad" title="Named as a suspect in a recent crash report (Reports, Crashes)">Crash suspect</span>' : '',
-      up ? (queued ? `<span class="pill info" title="Waiting in the download queue">v${h(up.version)} queued</span>` : `<span class="pill warn">v${h(up.version)} available</span>`) : '', fwu ? `<span class="pill warn">${h(fwu.latest)} available</span>` : '', m.broken ? '<span class="pill bad">Incomplete install</span>' : ''].join('');
+      up ? (queued ? `<span class="pill info" title="Waiting in the download queue">v${h(up.version)} queued</span>` : `<span class="pill up">v${h(up.version)} available</span>`) : '', fwu ? `<span class="pill up">${h(fwu.latest)} available</span>` : '', m.broken ? '<span class="pill bad">Incomplete install</span>' : '',
+      kept ? `<span class="pill muted" title="You chose to keep this version: ${h(kept)} is skipped. A newer one shows again.">Kept, ${h(kept)} skipped</span>` : ''].join('');
     const updView = S.lib.filter === 'upd' && up && !queued, chg = updView && arr(up.changes).length ? changesHtml(up.changes, chgOpen(m.name) ? 0 : 4, m.name) : '';
     const sub = [(m.kinds || []).length ? `<span class="kchips">${kindChips(m.kinds)}</span>` : '', x && x.u ? `${SRC_LABEL[src]}, by <button class="link-btn au-link" data-act="open-author" data-id="${+x.u}" title="All mods by ${h(x.n)}">${h(x.a || x.n)}</button>` : SRC_LABEL[src], m.on ? (m.installed ? 'added ' + fmtDate(m.installed) : '') : 'off since ' + fmtDate(m.disabledAt),
       m.fileCount != null ? plural(m.fileCount, 'file') + (m.size ? ' &middot; ' + fmtSize(m.size) : '') : '', updView && !chg && up.changes ? 'no changelog from the author' : ''].filter(Boolean).map(x => `<span>${x}</span>`).join('');
     const sw = m.fw ? '<span class="switch" title="Frameworks stay on; other mods need them"><input type="checkbox" checked disabled><span></span></span>'
-      : `<label class="switch" title="${m.on ? 'On: click to disable (files are set aside, not deleted)' : 'Off: click to enable'}"><input type="checkbox" data-toggle="${h(m.name)}"${m.on ? ' checked' : ''} aria-label="${m.on ? 'Disable' : 'Enable'} ${h(m.name)}"><span></span></label>`;
+      : `<label class="switch${m.busy ? ' busy' : ''}" title="${m.busy ? (m.on ? 'Turning on...' : 'Turning off...') : m.on ? 'On: click to disable (files are set aside, not deleted)' : 'Off: click to enable'}"><input type="checkbox" data-toggle="${h(m.name)}"${m.on ? ' checked' : ''}${m.busy ? ' disabled' : ''} aria-label="${m.on ? 'Disable' : 'Enable'} ${h(m.name)}"><span></span></label>`;
     const pick = S.lib.filter === 'upd' && ((up && !queued) || fwu) ? `<label class="check-row" style="flex:none" title="Include in the batch update"><input type="checkbox" class="check" data-usel="${h(m.name)}"${S.lib.updSel[m.name] === false ? '' : ' checked'} aria-label="Update ${h(m.name)}"></label>` : '';
     const acts = (up && nx && !queued ? `<button class="btn sm primary" data-act="get" data-mod="${nx[1]}" data-file="${+up.fileId}" data-name="${h(m.name)}" title="Opens the new file on Nexus; click Slow download there">Update</button>` : '')
       + (fwu ? '<button class="btn sm primary" data-act="fw-sync">Update</button>' : '')
       + `<button class="icon-btn" data-act="row-menu" data-name="${h(m.name)}" title="More actions" aria-label="More actions for ${h(m.name)}">${ic('more')}</button>`;
     const sel = m.modId ? 'mod:' + (+m.modId) : 'files:' + m.name;
-    return `<div class="li lib-row click${m.on ? '' : ' off'}${chg ? ' has-chg' : ''}${selKey() === sel ? ' selected' : ''}" data-act="lib-open" data-name="${h(m.name)}" data-sel="${h(sel)}" tabindex="0" title="Show details and files">${pick}${sw}<div class="li-main"><div class="li-title"><span class="t">${h(m.name)}</span>${m.version ? `<span class="ver">${h(m.version)}</span>` : ''}${pills}</div><div class="li-sub">${sub}</div>${chg}</div><div class="li-acts">${acts}</div></div>`;
+    return `<div class="li lib-row click${m.on ? '' : ' off'}${chg ? ' has-chg' : ''}${libProblem(m) ? ' tint-warn' : ''}${selKey() === sel ? ' selected' : ''}" data-act="lib-open" data-name="${h(m.name)}" data-sel="${h(sel)}" tabindex="0" title="Show details and files">${pick}${sw}<div class="li-main"><div class="li-title"><span class="t">${h(m.name)}</span>${m.version ? `<span class="ver${up || fwu ? ' old' : ''}">${h(m.version)}</span>` : ''}${pills}</div><div class="li-sub">${sub}</div>${chg}</div><div class="li-acts">${acts}</div></div>`;
   }
   async function ensureCompat(force) {
     if (S.lib.compatStale) force = true;
     if (S.lib.compatLoading || (S.lib.compat && !S.lib.compat.error && !force)) return;
     S.lib.compatLoading = true; S.lib.compatStale = false;
     if (S.page === 'compat') renderPage();
+    // first check after a start: the last result shows while the new one runs (a few seconds with many mods)
+    if (!S.lib.compat && !S.lib.lastTried) {
+      S.lib.lastTried = true;
+      try { const l = await api('/api/compat?last=1'); if (l && Array.isArray(l.issues) && !S.lib.compat) { S.lib.compat = Object.assign(l, { stale: true }); compatDrawn(); } } catch (e) { /* none yet */ }
+    }
     try { S.lib.compat = await api('/api/compat'); } catch (e) { S.lib.compat = { error: e.message }; }
     S.lib.compatLoading = false;
+    compatDrawn();
+  }
+  function compatDrawn() {
     if (S.page === 'library') { renderLibSum(); if (!typing()) renderLibBody(); else renderLibList(); }
     if (S.page === 'compat') renderPage();
     renderNav();
@@ -1517,9 +1631,10 @@
     if (!body) return;
     const L = S.launch, d = L.data;
     if (!d) { body.innerHTML = bisectCard() + (L.err ? `<div class="err">${h(L.err)}</div>` : '<div class="card"><div class="card-body"><span class="spin"></span> Reading the game and mod logs</div></div>'); return; }
-    const tabs = [['mods', 'Mods on last launch', (d.mods || []).length], ['crashes', 'Crash reports', (d.crashes || []).length], ['history', 'Recent launches', (d.history || []).length]];
+    const tabs = [['mods', 'Mods on last launch', (d.mods || []).length], ['crashes', 'Crash reports', (d.crashes || []).length], ['history', 'Play sessions', S.blame && S.blame.data && (S.blame.data.sessions || []).length ? S.blame.data.sessions.length : (d.history || []).length]];
     const tab = tabs.some(x => x[0] === S.rep.tab) ? S.rep.tab : d.session && d.session.result === 'crash' ? 'crashes' : 'mods';
-    const panel = { mods: launchModsCard, crashes: crashesCard, history: historyCard }[tab];
+    const panel = { mods: launchModsCard, crashes: crashesCard, history: sessionsCard }[tab];
+    S.rep.cur = tab;
     body.innerHTML = `${bisectCard()}${d.none ? '<div class="card"><div class="empty"><h3>No launch recorded yet</h3>Launch the game once with mods installed; cpmods then explains what loaded and what did not.</div></div>' : lastLaunchCard(d)}
       <div class="tabbar" role="tablist">${tabs.map(([v, l, n]) => `<button class="tabbar-btn${tab === v ? ' on' : ''}" data-act="rep-tab" data-v="${v}" role="tab" aria-selected="${tab === v}">${l}${n != null ? `<span class="n${v === 'crashes' && n ? ' hot' : ''}">${n}</span>` : ''}</button>`).join('')}</div>
       ${panel(d)}`;
@@ -1657,6 +1772,7 @@
     try { S.blame.data = await api('/api/blame'); S.blame.err = null; } catch (e) { S.blame.err = e.message; }
     S.blame.loading = false;
     setHtml($('#rep-blame'), blameHtml());
+    if (S.page === 'reports' && S.rep.cur === 'history') renderReportsBody();
   }
   // chance that at least k of n crashes land in a share p of the play time by luck
   function binomTail(n, k, p) {
@@ -1760,6 +1876,13 @@
       : `<div class="list">${list.map(crashRow).join('')}</div>`;
     return `<div class="card" id="rep-blame">${blameHtml()}</div><div class="card"><div class="card-head"><div class="seg">${[['all', 'All', all.length], ...kinds.map(kd => [kd, (CRASH_KIND[kd] || CRASH_KIND.unknown)[0], by[kd]])].map(([v, l, n]) => `<button data-act="crash-kind" data-v="${h(v)}" class="${f === v ? 'on' : ''}">${h(l)} <span class="n">${n}</span></button>`).join('')}</div><span class="spacer"></span>${kinds.length > 1 && f === 'all' ? `<div class="seg">${segBtn('crash-group', S.rep.crashGroup || 'none', 'none', 'List', 'Newest first')}${segBtn('crash-group', S.rep.crashGroup || 'none', 'kind', 'By kind', 'One group per kind of crash')}</div>` : ''}<button class="btn sm ghost" data-act="open-loc" data-loc="crashes">${ic('folder')}Open folder</button></div>${pattern}${trouble}${acrTip}
       <div class="card-body flush">${body}</div></div>`;
+  }
+  // cpmods' own launch journal (with the mods of each launch) when loaded; the RED4ext log list until then
+  function sessionsCard(d) {
+    const b = S.blame;
+    if (b && b.data && (b.data.sessions || []).length) return sessionsHtml(b.data);
+    if (!b || (!b.loading && !b.data && !b.err)) loadBlame();
+    return historyCard(d);
   }
   function historyCard(d) {
     const list = d.history || [];
@@ -1883,7 +2006,7 @@
           <div class="gm-foot">${last}</div></div>
         <div class="gm-grid">
           <section class="card" id="g-launch"><div class="card-head"><h3>${ic('play')} Launch</h3></div><div class="card-body">${launchSettingsHtml(s, L.data && L.data.steam)}</div></section>
-          <section class="card" id="g-backups"><div class="card-head"><h3>${ic('history')} Saves and backups</h3></div><div class="card-body">${backupSettingsHtml(s)}</div></section>
+          <section class="card" id="g-backups"><div class="card-head"><h3>${ic('history')} Saves and backups</h3><button class="btn sm" data-act="tool" data-tool="saves" title="Each save with its picture, grouped by playthrough">${ic('save')}Browse saves</button></div><div class="card-body">${backupSettingsHtml(s)}</div></section>
           <section class="card" id="g-patch"><div class="card-head"><h3>${ic('refresh')} Game version and your mods</h3></div><div class="card-body" id="g-patch-body">${patchCardHtml()}</div></section>
           <section class="card" id="g-overlays"><div class="card-head"><h3>${ic('eye')} Programs that hook the game</h3><button class="icon-btn" data-act="overlays-check" title="Check again" aria-label="Check again">${ic('refresh')}</button></div><div class="card-body" id="g-overlays-body">${overlayCardHtml()}</div></section>
         </div>
@@ -2008,6 +2131,8 @@
       ${row('Effects', 'Blurred backdrops, loading animations.', 'Off saves a little graphics and CPU work.', sw('fx', 'Effects'))}
       ${row('App window', 'Built-in (part of Windows) or your browser. Next start.', '', sel('window', 'App window', [['app', 'Built-in'], ['browser', 'My browser']]))}
       ${row('Graphics card', 'Off draws the window with the CPU. While the game runs, light mode does that anyway.', GPU_NOTE, sw('gpu', 'Use the graphics card for the window'))}
+      ${row('Close the page when minimized', 'The window keeps only its frame while minimized and reloads the page when you bring it back (about 1 s).', 'Measured: about 300 MB (the page and graphics processes of the window) are freed until you restore it.', sel('park', 'Close the page when minimized', [['off', 'Never'], ['game', 'While the game runs'], [1, 'After 1 minute'], [10, 'After 10 minutes'], [30, 'After 30 minutes']]))}
+      ${row('Skip off-screen rows', 'Long lists draw only what is on screen.', 'Faster scrolling and opening of long lists; scroll bars may move a little while scrolling.', sw('cv', 'Skip off-screen rows'))}
       </div>`;
   }
   const GPU_NOTE = 'Measured off: 15 to 30 MB less in use, 150 to 350 MB less reserved, no graphics memory (100 to 300 MB with it on), but scrolling a big window takes several times more CPU.';
@@ -2068,11 +2193,50 @@
     const el = $('#upd-set');
     if (el) el.innerHTML = updateHtml();
   }
+  // release notes (GitHub markdown): paragraphs, "- **Title.** text" bullets, ## headings, `code`, **bold**, [links](https://...)
+  function mdHtml(md) {
+    const inl = s => h(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2">$1</a>');
+    const out = [], li = [], par = [];
+    const item = x => { const m = /^\*\*(.+?)\*\*\s*(.*)$/.exec(x); return m ? `<li><b class="li-h">${inl(m[1].replace(/[.:]$/, ''))}</b>${m[2] ? `<span>${inl(m[2])}</span>` : ''}</li>` : `<li><span>${inl(x)}</span></li>`; };
+    const flush = () => { if (par.length) out.push(`<p>${inl(par.join(' '))}</p>`); if (li.length) out.push(`<ul>${li.map(item).join('')}</ul>`); par.length = li.length = 0; };
+    for (const raw of String(md || '').replace(/\r/g, '').split('\n')) {
+      const l = raw.trim(), b = /^[-*+]\s+(.*)$/.exec(l), hd = /^#{1,6}\s+(.*)$/.exec(l);
+      if (!l) flush();
+      else if (hd) { flush(); out.push(`<h4>${inl(hd[1])}</h4>`); }
+      else if (b) { if (par.length) flush(); li.push(b[1]); }
+      else if (li.length && /^\s/.test(raw)) li[li.length - 1] += ' ' + l;
+      else { if (li.length) flush(); par.push(l); }
+    }
+    flush();
+    return out.join('');
+  }
+  // the update window: what changed in every version since yours, newest first (older ones folded)
+  function updateDialog(u) {
+    return new Promise(res => {
+      const m = $('#modal'), list = (u.history && u.history.length ? u.history : [{ v: u.latest, date: u.date, notes: u.notes }]).filter(x => x && x.v);
+      const ver = (x, i) => {
+        const body = mdHtml(x.notes) || '<p class="dim">No notes for this version.</p>', head = `<span class="ver new">${h(x.v)}</span>${x.date ? `<span class="dim small">${h(fmtDate(x.date))}</span>` : ''}`;
+        return i ? `<details class="upd-ver older"><summary>${head}<span class="spacer"></span><span class="dim small">What changed</span></summary>${body}</details>`
+          : `<section class="upd-ver"><div class="upd-vh">${head}${list.length > 1 ? '<span class="pill info">newest</span>' : ''}</div>${body}</section>`;
+      };
+      m.innerHTML = `<div class="modal-card upd-card" role="dialog" aria-modal="true" aria-labelledby="upd-t">
+        <div class="upd-hero"><span class="upd-badge">${ic('dl')}</span><div class="upd-ht"><span class="upd-kicker">Update available</span><h3 id="upd-t">cpmods ${h(u.latest)}</h3>
+          <div class="upd-vers"><span class="ver old" title="Your version">${h(u.current || '?')}</span>${ic('fwd')}<span class="ver new">${h(u.latest)}</span>${u.date ? `<span class="dim small">released ${h(fmtDate(u.date))}</span>` : ''}${list.length > 1 ? `<span class="pill">${list.length} versions since yours</span>` : ''}</div></div></div>
+        <div class="upd-body">${list.map(ver).join('')}</div>
+        <div class="upd-facts"><span>${ic('shield')}Checked against its checksum first</span><span>${ic('check')}Mods, downloads and settings stay</span><span>${ic('refresh')}Closes and opens again by itself</span></div>
+        <div class="modal-actions">${u.page ? `<a class="btn ghost" href="${h(u.page)}">${ic('ext')}Release page</a>` : ''}<span class="spacer"></span><button class="btn ghost" data-m="0">Later</button><button class="btn primary" data-m="1">${ic('dl')}Update now</button></div></div>`;
+      m.hidden = false;
+      const done = v => { m.hidden = true; m.innerHTML = ''; document.removeEventListener('keydown', kd, true); m.onclick = null; res(v); };
+      const kd = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(false); } };
+      document.addEventListener('keydown', kd, true);
+      m.onclick = e => { const b = e.target.closest('[data-m]'); if (b) done(b.dataset.m === '1'); else if (e.target === m) done(false); };
+      m.querySelector('[data-m="1"]').focus();
+    });
+  }
   async function appUpdate() {
     const u = S.update;
     if (!u || !u.newer) return;
-    const notes = u.notes ? `<div class="mono-path" style="white-space:normal;margin-bottom:12px">${h(u.notes).replace(/\r?\n/g, '<br>')}</div>` : '';
-    if (!await ask({ title: `Update cpmods to ${u.latest}?`, body: `${notes}cpmods downloads it from GitHub, checks it, then closes and opens again. Your mods, downloads and settings stay as they are.`, ok: 'Update' })) return;
+    if (!await updateDialog(u)) return;
     try { await api('/api/update', {}); toast('Updating cpmods', 'It closes and opens again by itself in a few seconds.', '', 20000); }
     catch (e) { toast('Could not update', e.message, 'bad', 10000); }
   }
@@ -2080,7 +2244,7 @@
   // kw: words the settings search finds a whole section by, besides its name and what it shows
   const SECTIONS = [
     { k: 'downloads', t: 'Downloads and installs', i: 'downloads', kw: 'conflict overwrite' },
-    { k: 'look', t: 'Appearance', i: 'palette', kw: 'theme colour accent dark light' },
+    { k: 'look', t: 'Appearance', i: 'palette', kw: 'theme colour accent dark light layout text size zoom font navigation top bar sidebar corners angular color strength vivid subtle' },
     { k: 'perf', t: 'Performance and disk space', i: 'gauge', kw: 'ram speed images' },
     { k: 'mouse', t: 'Mouse', i: 'mouse', kw: 'dpi' },
     { k: 'nexus', t: 'Nexus account', i: 'key2', kw: 'login nxm' },
@@ -2094,7 +2258,7 @@
     const st = S.st, s = st.settings, P = perf(), th = THEMES.find(x => x.id === themeId()), bg = BGS.find(x => x.id === bgId());
     const parts = {
       downloads: [s.autoInstall ? 'Installs when downloaded' : 'Installs when you choose', s.askOverwrite !== false ? 'asks when two mods share a file' : 'last installed mod wins shared files', s.browser ? 'links in ' + browserName() : 'links in your default browser'],
-      look: [th.name, bg.id === 'match' ? 'matching background' : bg.name.toLowerCase() + ' background', P.fx ? 'effects on' : 'effects off'],
+      look: [th.name, bg.id === 'match' ? 'matching background' : bg.name.toLowerCase() + ' background', lookOf('nav') === 'top' ? 'top bar' : '', lookOf('corners') === 'angular' ? 'angular corners' : '', lookOf('zoom') !== 1 ? 'text ' + Math.round(lookOf('zoom') * 100) + '%' : '', lookOf('tint') !== 'normal' ? lookOf('tint') + ' colors' : ''],
       perf: [P.lean ? 'Lighter while playing' : 'Same while playing', `${P.pics} tile pictures`, P.window === 'browser' ? 'browser window' : 'built-in window', S.disk && S.disk.mods ? fmtSize(S.disk.mods.bytes) + ' of mods' : ''],
       mouse: [P.mouse ? `Profile ${P.mouse} while playing` : 'Off'],
       nexus: [st.key ? 'API key set' : 'API key missing', st.handler ? 'download links work' : 'download links not set up'],
@@ -2218,7 +2382,7 @@
     if (p.kind === 'mod') return p.data ? decode(p.data.mod.name) : 'Mod';
     if (p.kind === 'col') return p.data ? decode(p.data.name) : 'Collection';
     if (p.kind === 'author') return p.data ? p.data.user.name : 'Modder';
-    return { profiles: 'Profiles', discover: 'Find existing mods', gamelog: 'Game logs', log: 'Activity log', files: p.name || 'Files', crash: 'Crash report', preview: p.file || 'Archive', bisect: 'Find the problem mod', backups: 'Backups', keys: 'Key bindings', packs: 'Modpacks', authors: 'Authors of your mods' }[p.kind] || 'Details';
+    return { profiles: 'Profiles', discover: 'Find existing mods', gamelog: 'Game logs', log: 'Activity log', files: p.name || 'Files', crash: 'Crash report', preview: p.file || 'Archive', bisect: 'Find the problem mod', backups: 'Backups', keys: 'Key bindings', packs: 'Modpacks', authors: 'Authors of your mods', saves: 'Saves', cfg: p.name ? 'Settings: ' + p.name : 'Settings files' }[p.kind] || 'Details';
   }
   function renderPane(reset) {
     const box = $('#paneBox'), el = $('#pane'), strip = $('#paneStrip');
@@ -2272,15 +2436,28 @@
     if (p.kind === 'profiles') return profilesPane(p);
     if (p.kind === 'keys') return keysPane(p);
     if (p.kind === 'packs') return packsPane(p);
+    if (p.kind === 'saves') return savesPane(p);
+    if (p.kind === 'cfg') return cfgPane(p);
     return '';
   }
 
   // mod details
+  // mods shown on cards (what the panel can show before Nexus answers) and full details opened in the last 10 minutes
+  const KNOWN = new Map(), MODCACHE = new Map();
+  const known = m => { if (m && +m.modId) { KNOWN.delete(+m.modId); KNOWN.set(+m.modId, m); if (KNOWN.size > 600) KNOWN.delete(KNOWN.keys().next().value); } };
   async function openMod(id, mode) {
     id = +id;
     if (!id) return;
-    if (S.pane && S.pane.kind === 'mod' && S.pane.id === id && S.pane.data && mode !== 'restore') { setPaneMin(false); return; }
+    if (S.pane && S.pane.kind === 'mod' && S.pane.id === id && S.pane.data && !S.pane.data.partial && mode !== 'restore') { setPaneMin(false); return; }
     const p = { kind: 'mod', id, data: null, inspect: {}, showOld: false, filesOpen: null, descOpen: false, gal: null };
+    const hit = MODCACHE.get(id);
+    if (hit && Date.now() - hit.at < 600e3) {
+      p.data = { mod: hit.mod, files: hit.files }; p.gal = { list: galleryOf(hit.mod), i: 0, skip: new Set() };
+      openPane(p, mode); return;
+    }
+    // what the card already knows shows at once; the description, files and pictures follow
+    const k = KNOWN.get(id);
+    if (k) { const mod = Object.assign({}, k, { pictureUrl: k.thumbnailLargeUrl || k.thumbnailUrl, description: '' }); p.data = { mod, files: [], partial: true }; p.gal = { list: galleryOf(mod), i: 0, skip: new Set() }; }
     openPane(p, mode);
     try {
       const d = await gql(`{ legacyModsByDomain(ids: [{gameDomain: "${GAME}", modId: ${id}}]) { nodes { ${MOD_FIELDS} ${REQ_FIELDS} pictureUrl description } } modFiles(modId: ${id}, gameId: 3333) { fileId name version category date sizeInBytes description changelogText } }`);
@@ -2288,7 +2465,9 @@
       if (!m) throw new Error('Mod not found. It may be hidden, removed or adult-only.');
       p.data = { mod: m, files: d.modFiles || [] };
       p.gal = { list: galleryOf(m), i: 0, skip: new Set() };
-    } catch (e) { p.error = e.message; }
+      MODCACHE.delete(id); MODCACHE.set(id, { at: Date.now(), mod: m, files: p.data.files });
+      if (MODCACHE.size > 30) MODCACHE.delete(MODCACHE.keys().next().value);
+    } catch (e) { p.data = null; p.error = e.message; }
     if (S.pane === p) renderPane();
   }
 
@@ -2525,7 +2704,7 @@
     await queueAdd(items, true);
   }
   function modPane(p) {
-    const m = p.data.mod, files = p.data.files, c = compatOf(m), a = modAction(m, files);
+    const m = p.data.mod, files = p.data.files, c = compatOf(m), part = !!p.data.partial, a = part ? { kind: 'wait' } : modAction(m, files);
     const reqs = (m.modRequirements && m.modRequirements.nexusRequirements && m.modRequirements.nexusRequirements.nodes) || [];
     const missing = reqs.filter(r => !r.externalRequirement && +r.modId && modStatus(r.modId) !== 'inst').length;
     const liveFiles = files.filter(f => LIVE.includes(f.category)), entries = localEntries(m.modId);
@@ -2534,11 +2713,13 @@
     if (a.kind === 'get') action = `<div class="action-row"><div class="action-file"><b>${h(decode(a.file.name))}</b><span>v${h(a.file.version || '?')} &middot; ${fmtSize(a.file.sizeInBytes)} &middot; ${fmtDate(a.file.date)}</span></div>
         <button class="btn lg primary" data-act="get" data-mod="${+m.modId}" data-file="${+a.file.fileId}" data-name="">${ic('dl')}Download</button>
         <button class="btn lg" data-act="queue-add" data-mod="${+m.modId}" data-file="${+a.file.fileId}" data-name="${h(queueName(m, a.file, files))}" title="Download later; queued pages open one after another">${ic('plus')}Queue</button></div><div class="helper">${how}</div>${missing ? `<div class="helper req-get"><span>${reqLine(reqs)}</span><button class="btn sm" data-act="get-reqs" data-file="${+a.file.fileId}">${ic('dl')}Get it with its requirements</button></div>` : ''}`;
+    else if (a.kind === 'installed' && a.upd && heldOf(a.entry) && +heldOf(a.entry).f === +a.upd.fileId) action = `<div class="action-row"><div class="action-file"><b>Installed${a.entry.version ? ' v' + h(a.entry.version) : ''}, kept as it is</b><span>You skipped version ${h(a.upd.version || '?')}. A newer one shows as an update again.</span></div><button class="btn lg" data-act="hold-off" data-name="${h(a.entry.name)}">Allow this update</button><button class="btn lg" data-act="go-lib">Open in Library</button></div>`;
     else if (a.kind === 'installed') action = `<div class="action-row"><div class="action-file"><b>Installed${a.entry.version ? ' v' + h(a.entry.version) : ''}</b><span>${a.upd ? `Version ${h(a.upd.version || '?')} is available (${fmtDate(a.upd.date)}).` : 'This is in your Library.'}</span></div>
-        ${a.upd ? `<button class="btn lg primary" data-act="get" data-mod="${+m.modId}" data-file="${+a.upd.fileId}" data-name="${h(a.entry.name)}">${ic('refresh')}Update</button>` : ''}<button class="btn lg" data-act="go-lib">Open in Library</button></div>${a.upd ? `<div class="helper">${how} The old version is replaced.</div>${(c => c.length ? changesHtml(c, chgOpen(a.entry.name) ? 0 : 8, a.entry.name) : '')(changesBetween(files, a.cur, a.upd))}` : ''}`;
+        ${a.upd ? `<button class="btn lg primary" data-act="get" data-mod="${+m.modId}" data-file="${+a.upd.fileId}" data-name="${h(a.entry.name)}">${ic('refresh')}Update</button><button class="btn lg ghost" data-act="hold-on" data-name="${h(a.entry.name)}" data-file="${+a.upd.fileId}" data-ver="${h(a.upd.version || '')}" title="Skip this version; a newer one still shows">Keep this version</button>` : ''}<button class="btn lg" data-act="go-lib">Open in Library</button></div>${a.upd ? `<div class="helper">${how} The old version is replaced.</div>${(c => c.length ? changesHtml(c, chgOpen(a.entry.name) ? 0 : 8, a.entry.name) : '')(changesBetween(files, a.cur, a.upd))}` : ''}`;
     else if (a.kind === 'disabled') action = `<div class="action-row"><div class="action-file"><b>Disabled</b><span>Its files are set aside. Turn it back on any time.</span></div><button class="btn lg primary" data-act="mod-enable" data-name="${h(a.entry.name)}">Enable</button></div>`;
     else if (a.kind === 'choose') action = `<div class="action-row"><div class="action-file"><b>${a.n} main files</b><span>This mod comes in several versions. Pick one under Files below.</span></div></div>`;
     else if (a.kind === 'none') action = `<div class="action-row"><div class="action-file"><b>No downloadable files</b><span>Check the mod page on Nexus.</span></div></div>`;
+    else if (a.kind === 'wait') action = '<div class="action-row"><div class="action-file"><div class="sk sk-line" style="width:55%;height:16px"></div><div class="sk sk-line" style="width:35%"></div></div><div class="sk" style="width:130px;height:40px;border-radius:10px"></div></div>';
     const filesOpen = p.filesOpen != null ? p.filesOpen : a.kind === 'choose';
     const desc = m.description ? bbToHtml(m.description) : '', long = desc.length > 1400 || /<img/.test(desc), sum = stripBB(m.summary);
     const reqHead = reqs.length ? `<span class="n${missing ? ' hot' : ''}">${missing ? missing + ' missing' : reqs.length}</span>` : '';
@@ -2566,8 +2747,8 @@
         ${localSection(p, entries)}
         <section class="sect" id="sect-reqs"><div class="sect-head"><h3>Requirements</h3>${reqHead}</div>${reqBody}</section>
         <section class="sect"><div class="sect-head"><h3>About this mod</h3></div>
-          ${desc ? `<div class="bb${long && !p.descOpen ? ' clamp' : ''}">${desc}</div>${long ? `<button class="btn sm" data-act="desc-more" style="margin-top:10px">${p.descOpen ? 'Show less' : 'Show the full description'}</button>` : ''}` : '<p class="dim small" style="margin:0">No description.</p>'}</section>
-        <section class="sect"><button class="sect-toggle" data-act="toggle-files" aria-expanded="${filesOpen}"><span class="chev">${ic(filesOpen ? 'down' : 'fwd')}</span><h3>Files</h3><span class="n">${liveFiles.length}</span><span class="hint">Versions, optional files, what is inside</span></button>
+          ${part ? '<div class="sk sk-line"></div><div class="sk sk-line" style="width:92%"></div><div class="sk sk-line" style="width:70%"></div>' : desc ? `<div class="bb${long && !p.descOpen ? ' clamp' : ''}">${desc}</div>${long ? `<button class="btn sm" data-act="desc-more" style="margin-top:10px">${p.descOpen ? 'Show less' : 'Show the full description'}</button>` : ''}` : '<p class="dim small" style="margin:0">No description.</p>'}</section>
+        <section class="sect"><button class="sect-toggle" data-act="toggle-files" aria-expanded="${filesOpen}"><span class="chev">${ic(filesOpen ? 'down' : 'fwd')}</span><h3>Files</h3><span class="n">${part ? '...' : liveFiles.length}</span><span class="hint">Versions, optional files, what is inside</span></button>
           ${filesOpen ? `<div class="sect-body">${filesTab(p, m, files)}</div>` : ''}</section>
         ${moreByHtml(p, m)}
       </div>`;
@@ -2751,15 +2932,29 @@
   const META = (() => { try { return JSON.parse(localStorage.getItem('cpmods.meta') || '{}') || {}; } catch (e) { return {}; } })();
   const saveMeta = () => { try { localStorage.setItem('cpmods.meta', JSON.stringify(META)); } catch (e) { /* storage blocked */ } };
   const metaOf = m => (m && m.modId && META[+m.modId]) || null;
+  // r: the Nexus mods it lists as requirements (removing a mod offers the ones nothing else needs)
+  let metaBusy = null, metaRetry = 0;
+  const metaTried = new Set();
   async function fetchMeta(ids) {
-    const need = ids.filter(id => !META[id]);
-    for (let i = 0; i < need.length; i += 50) {
-      try {
-        const d = await gql(`{ legacyModsByDomain(ids: [${need.slice(i, i + 50).map(id => `{gameDomain: "${GAME}", modId: ${+id}}`).join(', ')}]) { nodes { modId author modCategory { name } uploader { memberId name avatar } } } }`);
-        for (const n of (d.legacyModsByDomain && d.legacyModsByDomain.nodes) || []) META[+n.modId] = { u: n.uploader ? +n.uploader.memberId : 0, n: n.uploader ? n.uploader.name : '', av: n.uploader ? n.uploader.avatar : '', a: n.author || '', c: n.modCategory ? n.modCategory.name : '' };
-      } catch (e) { /* hidden or removed mods: tried again at the next check */ }
-    }
-    if (need.length) saveMeta();
+    while (metaBusy) await metaBusy;
+    // a failed lookup (Nexus busy or offline) waits 5 minutes: the Library redraws every second during downloads
+    if (Date.now() < metaRetry) return;
+    const need = [...new Set(ids.map(Number))].filter(id => id && (!META[id] || !Array.isArray(META[id].r)) && !metaTried.has(id));
+    if (!need.length) return;
+    need.forEach(id => metaTried.add(id));
+    metaBusy = (async () => {
+      for (let i = 0; i < need.length; i += 50) {
+        const part = need.slice(i, i + 50);
+        try {
+          const d = await gql(`{ legacyModsByDomain(ids: [${part.map(id => `{gameDomain: "${GAME}", modId: ${+id}}`).join(', ')}]) { nodes { modId author modCategory { name } uploader { memberId name avatar } modRequirements { nexusRequirements { nodes { modId } } } } } }`);
+          for (const n of (d.legacyModsByDomain && d.legacyModsByDomain.nodes) || []) META[+n.modId] = { u: n.uploader ? +n.uploader.memberId : 0, n: n.uploader ? n.uploader.name : '', av: n.uploader ? n.uploader.avatar : '', a: n.author || '', c: n.modCategory ? n.modCategory.name : '', r: reqIds(n).filter(Boolean) };
+          // hidden or removed on Nexus: no requirements known, so none counted
+          part.forEach(id => { if (!META[id]) META[id] = { u: 0, n: '', av: '', a: '', c: '', r: [] }; else if (!Array.isArray(META[id].r)) META[id].r = []; });
+        } catch (e) { part.forEach(id => metaTried.delete(id)); metaRetry = Date.now() + 300e3; break; }
+      }
+      saveMeta();
+    })();
+    try { await metaBusy; } finally { metaBusy = null; }
   }
   // the modders behind your installed mods, the most mods first, each with the mods you have from them
   function myModders() {
@@ -2931,6 +3126,205 @@
     queueAdd(rows.map(x => ({ modId: x.id, fileId: x.fid, name: x.name, why: 'Collection: ' + decode(p.data.name) })), true);
   }
 
+  // ---------- saves browser: each save with its picture, grouped by playthrough ----------
+  const SAVE_KIND = { Manual: 'Manual', Auto: 'Auto', Quick: 'Quick', PointOfNoReturn: 'Point of no return', EndGame: 'End game' };
+  const savePic = n => `/api/savepic?n=${encodeURIComponent(n)}&t=${TOKEN}`;
+  function savesPane(p) {
+    const intro = 'Newest first, grouped by playthrough. Name a playthrough (yours, a friend\'s) and protect it: cpmods then copies its saves before every launch.';
+    return toolShell(p, 'Saves', intro, () => {
+      const d = p.data, pts = d.playthroughs || {}, copies = d.copies || {}, by = new Map();
+      for (const s of d.saves || []) { const k = s.pt || ''; if (!by.has(k)) by.set(k, []); by.get(k).push(s); }
+      for (const l of by.values()) l.sort((a, b) => String(b.time).localeCompare(String(a.time)));
+      const groups = [...by.entries()].sort((a, b) => String(b[1][0].time).localeCompare(String(a[1][0].time)));
+      const top = `<div class="toolbar" style="margin-bottom:14px"><span class="dim small">${plural((d.saves || []).length, 'save')} in ${plural(groups.length, 'playthrough')}</span><span class="spacer"></span><button class="btn sm" data-act="open-loc" data-loc="saves">${ic('folder')}Open the saves folder</button><button class="btn sm" data-act="saves-copies">${ic('history')}Save copies</button></div>`;
+      if (!groups.length) return top + '<div class="card"><div class="empty"><h3>No saves yet</h3>Play once and your saves show here.</div></div>';
+      return top + groups.map(([id, list]) => {
+        const s0 = list[0], info = pts[id] || {}, open = !!(p.open && p.open[id]), shown = open ? list : list.slice(0, 6);
+        const who = [s0.life, s0.body ? (s0.body === 'Female' ? 'female V' : 'male V') : ''].filter(Boolean).join(', ');
+        const facts = [who, s0.level != null ? 'level ' + Math.round(s0.level) : '', s0.cred != null ? 'street cred ' + Math.round(s0.cred) : '', s0.play ? fmtDur(s0.play) + ' played' : '', s0.diff].filter(Boolean).join(' · ');
+        const ctl = id ? `<div class="pt-ctl"><input class="pt-name" data-pt="${h(id)}" value="${h(info.label || '')}" placeholder="Name it, e.g. Alex's game" maxlength="40" aria-label="Name of this playthrough">
+            <label class="check-row pt-prot" title="Copies the saves of this playthrough before every launch (only when they changed), so nobody can lose them by saving over them"><span class="switch"><input type="checkbox" data-ptprot="${h(id)}"${info.protect ? ' checked' : ''} aria-label="Copy before every launch"><span></span></span><span>Copy before every launch</span></label></div>` : '';
+        const prot = info.protect ? `<div class="pt-copy">${ic('shield')}<span>${copies[id] ? `Last copy ${h(fmtWhen(copies[id]))}.` : 'Copied before the next launch.'} cpmods keeps the last 10 copies.</span><button class="link-btn" data-act="saves-copies">Restore from a copy</button></div>` : '';
+        const tiles = shown.map(s => `<div class="save-tile" title="${h(s.name)}${s.patch ? ' · game ' + h(s.patch) : ''}${s.modded ? ' · made with mods' : ''}"><div class="save-pic">${s.pic ? `<img ${IMG.attr(savePic(s.name))} alt="">` : ''}<span class="save-kind k-${h(s.kind)}">${h(SAVE_KIND[s.kind] || s.kind)}</span></div><div class="save-info"><b>${h(fmtWhen(s.time))}</b><span>${s.level != null ? 'Level ' + Math.round(s.level) : ''}${s.play ? ' · ' + fmtDur(s.play) : ''}</span></div></div>`).join('');
+        return `<section class="card pt-card${info.protect ? ' prot' : ''}"><div class="pt-head"><div class="pt-title"><b>${h(info.label || (id ? 'Playthrough' : 'Saves without details'))}</b><span>${h(facts)}</span></div><span class="dim small">${plural(list.length, 'save')}, last ${h(fmtWhen(s0.time))}</span></div>${ctl}${prot}
+          <div class="save-grid">${tiles}</div>${list.length > 6 ? `<button class="link-btn small pt-more" data-act="saves-more" data-pt="${h(id)}">${open ? 'Show fewer' : `Show all ${list.length} saves`}</button>` : ''}</section>`;
+      }).join('');
+    });
+  }
+  async function savePlaythrough(id, ch) {
+    const p = S.pane;
+    if (!p || p.kind !== 'saves' || !p.data) return;
+    const cur = (p.data.playthroughs || {})[id] || {};
+    const label = ch.label != null ? ch.label : cur.label || '', protect = ch.protect != null ? ch.protect : !!cur.protect;
+    try {
+      const r = await api('/api/saves', { op: 'label', id, label, protect });
+      p.data.playthroughs = r.playthroughs || {};
+      if (S.pane === p) renderPane();
+      toast(ch.protect != null ? (protect ? 'Protected' : 'No longer copied before every launch') : 'Saved', ch.protect ? 'Its saves are copied now and before every launch when they changed.' : '', 'ok', 3500);
+    } catch (e) { toast('Could not save', e.message, 'bad', 8000); }
+  }
+
+  // ---------- play sessions: every launch, how long, how it ended, and which mods changed since the one before ----------
+  function sessionsHtml(j) {
+    const sets = (j.sets || []).map(x => arr(x)), ses = (j.sessions || []).filter(Boolean), g = S.st && S.st.game, now = Date.now();
+    const crashes = (j.crashes || []).map(c => Object.assign({ t: +toDate(c.time) }, c)).filter(c => c.t);
+    let last = null;
+    const rows = ses.map((s, i) => {
+      const at = +toDate(s.at), next = ses[i + 1] ? +toDate(ses[i + 1].at) : Infinity, end = s.end ? +toDate(s.end) : null;
+      const running = !end && i === ses.length - 1 && !!(g && g.running);
+      const crash = crashes.find(c => c.t >= at - 60e3 && c.t < Math.min(next, (end || next) + 3 * 60e3));
+      const cur = s.vanilla ? null : sets[s.set] || [], prev = last;
+      if (cur) last = cur;
+      return { s, at, crash, result: crash ? 'crash' : running ? 'running' : end ? 'clean' : 'ended', secs: end ? (end - at) / 1000 : running ? (now - at) / 1000 : null,
+        add: cur && prev ? cur.filter(x => !prev.includes(x)) : [], rem: cur && prev ? prev.filter(x => !cur.includes(x)) : [], n: cur ? cur.length : 0 };
+    }).reverse().slice(0, 80);
+    const total = rows.reduce((a, r) => a + (r.secs || 0), 0), nCrash = rows.filter(r => r.result === 'crash').length, max = Math.max(60, ...rows.map(r => r.secs || 0));
+    const LBL = { clean: ['ok', 'Closed normally'], crash: ['bad', 'Crashed'], running: ['info', 'Playing now'], ended: ['muted', 'End not recorded'] };
+    const names = (l, cls, sign) => l.length ? `<span class="ses-${cls}" title="${h(l.join('\n'))}"><b>${sign}${l.length}</b> ${h(l.slice(0, 3).join(', '))}${l.length > 3 ? ` and ${l.length - 3} more` : ''}</span>` : '';
+    let day = '';
+    const body = rows.map(r => {
+      const d = new Date(r.at).toDateString(), head = d !== day ? `<div class="ses-day">${h(fmtDay(r.at))}</div>` : '';
+      day = d;
+      const L = LBL[r.result], tags = (r.s.vanilla ? '<span class="pill muted">Without mods</span>' : `<span class="dim small">${plural(r.n, 'mod')}</span>`) + (r.s.bisect ? '<span class="pill info">Troubleshooting</span>' : '');
+      const crash = r.crash ? `<button class="link-btn small" data-act="open-crash" data-id="${h(r.crash.id)}">Crash report</button>` : '';
+      const chg = r.add.length || r.rem.length ? `<div class="ses-chg">${names(r.add, 'add', '+')}${names(r.rem, 'rem', '-')}</div>` : '';
+      return `${head}<div class="ses s-${r.result}"><span class="ses-dot"></span><div class="ses-main"><div class="ses-top"><b>${h(new Date(r.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</b><span class="stag s-${L[0]}">${L[1]}</span>${tags}${crash}<span class="spacer"></span><span class="ses-dur">${r.secs != null ? fmtDur(r.secs) : '?'}</span></div>
+        ${r.secs != null ? `<div class="ses-bar"><i style="width:${Math.max(1.5, Math.min(100, r.secs / max * 100)).toFixed(1)}%"></i></div>` : ''}${chg}</div></div>`;
+    }).join('');
+    return `<div class="card"><div class="card-head"><span class="dim small">${plural(rows.length, 'session')} · ${fmtDur(total)} played · ${plural(nCrash, 'crash', 'crashes')}. Changes are the mods turned on or off since the session before.</span></div><div class="card-body ses-list">${body}</div></div>`;
+  }
+  function fmtDay(t) {
+    const d = new Date(t), today = new Date(); today.setHours(0, 0, 0, 0);
+    const diff = Math.round((today - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+    return diff === 0 ? 'Today' : diff === 1 ? 'Yesterday' : d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+  }
+
+  // ---------- Ctrl+K: one box for pages, actions, settings, your mods and Nexus ----------
+  function paletteItems(q) {
+    const out = [], add = (group, label, sub, run, kw, icon) => out.push({ group, label, sub: sub || '', run, icon, k: `${label} ${sub || ''} ${kw || ''}`.toLowerCase() });
+    const g = S.st && S.st.game;
+    PAGES.forEach(([k, l]) => add('Pages', l, 'Open the ' + l + ' page', () => go(k), k, k));
+    if (g && !g.missing && !g.running) { add('Actions', 'Play', 'Launch Cyberpunk 2077', () => sys('play'), 'launch start game run', 'play'); if (!S.st.vanilla) add('Actions', 'Play without mods, once', 'Your mods come back when the game closes', () => vanillaStart(), 'vanilla launch', 'play'); }
+    if (g && g.running) add('Actions', 'Force close the game', '', () => killGame(), 'kill stop', 'stop');
+    add('Actions', 'Check for updates', 'Look for newer versions of your mods', () => { go('library'); checkUpdates(); }, 'update', 'refresh');
+    add('Actions', 'Saves', 'Browse saves and protect a playthrough', () => openTool('saves'), 'save game playthrough friend', 'save');
+    add('Actions', 'Backups', 'Restore points, save copies, mod settings', () => openTool('backups'), 'restore undo', 'history');
+    add('Actions', 'Profiles', 'Named sets of mods', () => openTool('profiles'), 'profile set', 'collections');
+    add('Actions', 'Key bindings', 'Which key does what, and clashes', () => openTool('keys'), 'keys hotkeys keyboard', 'key2');
+    add('Actions', 'Modpacks', 'Share or get a set of mods with a code', () => openTool('packs'), 'share code friend', 'share');
+    add('Actions', 'Find the problem mod', 'Troubleshoot crashes by halves', () => openBisect(), 'bisect troubleshoot crash', 'bug');
+    add('Actions', 'Find existing mods', 'Mods installed before cpmods', () => openTool('discover'), 'adopt scan', 'scan');
+    add('Actions', 'Game logs', 'Read the game and mod logs', () => openTool('gamelog'), 'log check', 'file');
+    add('Actions', 'Activity log', 'What cpmods did', () => openTool('log'), 'log history', 'file');
+    add('Actions', 'Open the game folder', '', () => sysQuiet({ op: 'folder' }), 'folder explorer', 'folder');
+    add('Actions', 'Open the downloads folder', '', () => sysQuiet({ op: 'downloads' }), 'folder', 'folder');
+    SECTIONS.forEach(x => add('Settings', x.t, 'Settings', () => openSettings(x.k), x.kw, x.i));
+    if (S.st) libItems().forEach(m => add('Your mods', m.name, [m.on ? 'On' : 'Off', m.version ? 'v' + String(m.version).replace(/^v/i, '') : '', m.fw ? 'framework' : ''].filter(Boolean).join(' · '), () => { if (m.modId) openMod(m.modId); else openFiles(m.name); }, (metaOf(m) || {}).a || '', 'library'));
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = words.length ? out.filter(x => words.every(w => x.k.includes(w))).sort((a, b) => (b.label.toLowerCase().startsWith(words[0]) - a.label.toLowerCase().startsWith(words[0]))) : out.filter(x => x.group !== 'Your mods');
+    const order = ['Pages', 'Actions', 'Your mods', 'Settings'], list = order.flatMap(gr => hits.filter(x => x.group === gr).slice(0, gr === 'Your mods' ? 8 : 6));
+    if (q.trim()) {
+      list.push({ group: 'Search', label: `Search Nexus for "${q.trim()}"`, sub: 'On the Discover page', icon: 'search', run: () => { S.b.q = q.trim(); go('discover'); loadBrowse(true); } });
+      list.push({ group: 'Search', label: `Search settings for "${q.trim()}"`, sub: '', icon: 'gear', run: () => { S.setQ = q.trim(); go('settings'); } });
+    }
+    return list;
+  }
+  function openPalette() {
+    const m = $('#modal');
+    if (!m.hidden) return;
+    let q = '', sel = 0, list = [];
+    m.innerHTML = `<div class="modal-card cmdk" role="dialog" aria-modal="true" aria-label="Search everything"><div class="cmdk-in">${ic('search')}<input id="cmdk-q" type="text" placeholder="Pages, actions, settings, your mods, Nexus..." autocomplete="off" spellcheck="false" aria-label="Search everything"><kbd>Esc</kbd></div><div class="cmdk-list" id="cmdk-list" role="listbox"></div></div>`;
+    m.hidden = false;
+    const box = $('#cmdk-list'), inp = $('#cmdk-q');
+    const draw = () => {
+      list = paletteItems(q); sel = Math.min(sel, Math.max(0, list.length - 1));
+      let gr = '';
+      box.innerHTML = list.length ? list.map((x, i) => { const head = x.group !== gr ? `<div class="cmdk-group">${h(x.group)}</div>` : ''; gr = x.group; return `${head}<button class="cmdk-item${i === sel ? ' on' : ''}" data-i="${i}" role="option" aria-selected="${i === sel}">${ic(x.icon || 'fwd')}<span class="cmdk-t">${h(x.label)}</span>${x.sub ? `<span class="cmdk-s">${h(x.sub)}</span>` : ''}</button>`; }).join('') : '<div class="cmdk-none">Nothing matches.</div>';
+      const on = box.querySelector('.cmdk-item.on'); if (on) on.scrollIntoView({ block: 'nearest' });
+    };
+    const done = run => { m.hidden = true; m.innerHTML = ''; document.removeEventListener('keydown', kd, true); m.onclick = null; m.oninput = null; m.onmousemove = null; if (run) run(); };
+    const kd = e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(); }
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); sel = (sel + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % Math.max(1, list.length); draw(); }
+      else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); const x = list[sel]; if (x) done(x.run); }
+    };
+    document.addEventListener('keydown', kd, true);
+    m.oninput = e => { if (e.target === inp) { q = inp.value; sel = 0; draw(); } };
+    m.onclick = e => { const b = e.target.closest('.cmdk-item'); if (b) done(list[+b.dataset.i].run); else if (e.target === m) done(); };
+    m.onmousemove = e => { const b = e.target.closest('.cmdk-item'); if (b && +b.dataset.i !== sel) { sel = +b.dataset.i; box.querySelectorAll('.cmdk-item').forEach(x => x.classList.toggle('on', +x.dataset.i === sel)); } };
+    draw(); inp.focus();
+  }
+
+  // ---------- settings editor: a mod's own config files, checked as you type ----------
+  async function openCfg(name, mode) {
+    const p = { kind: 'cfg', name, files: null, cur: null };
+    openPane(p, mode);
+    try { p.files = (await api('/api/modfiles?name=' + encodeURIComponent(name))).files || []; } catch (e) { p.error = e.message; }
+    if (p.files && p.files.length === 1) return cfgLoad(p, p.files[0].path);
+    if (S.pane === p) renderPane();
+  }
+  async function cfgLoad(p, path) {
+    p.cur = { path, loading: true };
+    if (S.pane === p) renderPane();
+    try { const r = await api(`/api/modfile?name=${encodeURIComponent(p.name)}&path=${encodeURIComponent(path)}`); p.cur = { path: r.path, text: r.text, orig: r.text, reset: r.reset, undo: r.undo, own: r.own }; }
+    catch (e) { p.cur = { path, error: e.message }; }
+    if (S.pane === p) { renderPane(); cfgCheck(p); }
+  }
+  // JSON and XML must be valid to save; INI, YAML and TOML get a lighter look (the file may use a dialect)
+  function cfgProblem(path, text) {
+    const ext = (path.match(/\.[^.\\]+$/) || [''])[0].toLowerCase(), lineOf = i => text.slice(0, i).split('\n').length;
+    if (ext === '.json') {
+      try { JSON.parse(text); return null; }
+      catch (e) { const pos = /position (\d+)/.exec(e.message), lc = /line (\d+) column (\d+)/.exec(e.message); return { hard: true, msg: lc ? `Line ${lc[1]}, column ${lc[2]}: ${e.message.replace(/ in JSON.*$/, '')}` : pos ? `Line ${lineOf(+pos[1])}: ${e.message.replace(/ in JSON.*$/, '')}` : e.message }; }
+    }
+    if (ext === '.xml') { const d = new DOMParser().parseFromString(text, 'application/xml'), er = d.querySelector('parsererror'); return er ? { hard: true, msg: er.textContent.split('\n').filter(Boolean).slice(0, 2).join(' ') } : null; }
+    const lines = text.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i].replace(/\r$/, ''), t = l.trim();
+      if (!t || /^[#;]/.test(t)) continue;
+      if (ext === '.yaml' || ext === '.yml') { if (/^\t/.test(l)) return { msg: `Line ${i + 1}: YAML cannot indent with tabs` }; if ((t.match(/"/g) || []).length % 2) return { msg: `Line ${i + 1}: a quote is not closed` }; }
+      else if (ext === '.ini' || ext === '.cfg' || ext === '.conf' || ext === '.toml') { if (!/^\[[^\]]+\]$/.test(t) && !/^[^=]+=/.test(t) && !/^[^:]+:/.test(t)) return { msg: `Line ${i + 1}: expected [section] or name = value` }; }
+    }
+    return null;
+  }
+  function cfgCheck(p) {
+    const c = p.cur, el = $('#cfg-check'), btn = $('#cfg-save');
+    if (!c || c.text == null || !el) return;
+    const pr = cfgProblem(c.path, c.text), changed = c.text !== c.orig;
+    c.bad = pr;
+    el.className = 'cfg-check ' + (pr ? (pr.hard ? 'bad' : 'warn') : 'ok');
+    el.innerHTML = pr ? `${ic('alert')}<span>${h(pr.msg)}</span>` : `${ic('check')}<span>${changed ? 'Looks valid. Not saved yet.' : 'Saved. Looks valid.'}</span>`;
+    if (btn) { btn.disabled = !changed; btn.textContent = pr && pr.hard ? 'Save anyway' : 'Save'; btn.classList.toggle('danger', !!(pr && pr.hard)); }
+    const rv = $('#cfg-revert'); if (rv) rv.disabled = !changed;
+  }
+  function cfgPane(p) {
+    const head = paneHead('Settings files');
+    if (p.error) return head + `<div class="pane-body"><div class="err">${h(p.error)}</div></div>`;
+    if (!p.files) return paneLoading('Settings files');
+    const c = p.cur, short = x => x.split('\\').slice(-2).join('\\');
+    const files = `<div class="cfg-files">${p.files.map(f => `<button class="cfg-file${c && c.path === f.path ? ' on' : ''}" data-act="cfg-file" data-path="${h(f.path)}" title="${h(f.path)}">${ic('file')}<span class="cfg-fn">${h(short(f.path))}</span>${f.own ? '' : '<span class="pill muted" title="Written by the mod itself, not part of its download">written by the mod</span>'}${f.edited ? '<span class="pill info" title="Changed after the mod was installed">changed</span>' : ''}</button>`).join('')}</div>`;
+    let ed = '';
+    if (c && c.loading) ed = '<div class="sk" style="height:320px;margin-top:14px"></div>';
+    else if (c && c.error) ed = `<div class="err">${h(c.error)}</div>`;
+    else if (c) ed = `<div class="cfg-ed"><div class="cfg-path mono-path">${h(c.path)}</div><textarea id="cfg-text" class="cfg-text" spellcheck="false" autocomplete="off" aria-label="Contents of ${h(c.path)}">${h(c.text)}</textarea>
+        <div class="cfg-check" id="cfg-check"></div>
+        <div class="toolbar cfg-acts"><button class="btn primary" id="cfg-save" data-act="cfg-save" disabled>Save</button><button class="btn" id="cfg-revert" data-act="cfg-revert" disabled>Undo my typing</button><span class="spacer"></span>${c.undo ? '<button class="btn ghost" data-act="cfg-undo" title="The file as it was before the last save from here">Put back the previous version</button>' : ''}${c.reset ? '<button class="btn ghost" data-act="cfg-default" title="The file as the mod\'s download has it">Reset to the mod\'s default</button>' : ''}<button class="icon-btn" data-act="reveal" data-path="${h(c.path)}" title="Show in its folder" aria-label="Show in its folder">${ic('folder')}</button></div>
+        <p class="dim small">Ctrl+S saves. The game reads most settings when it starts, so changes apply at the next launch.</p></div>`;
+    return head + `<div class="pane-body"><h2>${h(p.name)}</h2><p class="muted" style="margin:0 0 14px">Settings files of this mod. JSON and XML must be valid to save; the others get a quick check.</p>${p.files.length ? files : '<div class="card"><div class="empty"><h3>No settings files</h3>This mod has no text settings files (.json, .ini, .yaml, .xml, .toml) in the game folder.</div></div>'}${ed}</div>`;
+  }
+  async function cfgSave(p, op) {
+    const c = p.cur;
+    if (!c) return;
+    if (op === 'default' && !await ask({ title: 'Reset to the mod\'s default?', body: `<b>${h(c.path)}</b> goes back to the file in the mod's download. "Put back the previous version" undoes it.`, ok: 'Reset' })) return;
+    try {
+      const r = await api('/api/modfile', op === 'save' ? { op, name: p.name, path: c.path, text: c.text, force: !!(c.bad && c.bad.hard) } : { op, name: p.name, path: c.path });
+      Object.assign(c, { text: r.text, orig: r.text, undo: r.undo });
+      const f = p.files.find(x => x.path === c.path); if (f) f.edited = true;
+      if (S.pane === p) { renderPane(); cfgCheck(p); }
+      toast(op === 'save' ? 'Saved' : op === 'undo' ? 'Previous version back' : 'Default back', 'Applies the next time the game starts.', 'ok', 3000);
+    } catch (e) { toast('Not saved', e.message, 'bad', 10000); }
+  }
+
   // tool panes
   function openTool(tool, mode) {
     // old links (#/library/tool/compat): it is a page now
@@ -2943,6 +3337,7 @@
     if (tool === 'profiles') return runTool({ kind: 'profiles' }, '/api/profiles', null, mode);
     if (tool === 'keys') return runTool({ kind: 'keys' }, '/api/keymap', null, mode);
     if (tool === 'packs') return openPane({ kind: 'packs' }, mode);
+    if (tool === 'saves') return runTool({ kind: 'saves', open: {} }, '/api/saves', null, mode);
     if (tool === 'authors') return openAuthors(mode);
   }
   async function runTool(p, url, after, mode) {
@@ -2961,7 +3356,7 @@
     el.innerHTML = `<header class="page-head"><div class="ph-top">
         <div><h1>Compatibility</h1><p class="sub">Missing requirements, mods that install the same files or change the same game assets, script functions replaced twice, shared database tweaks and script mods not updated for the current patch. Each finding gets a risk level with the reasons behind it.</p></div>
         <div class="ph-actions"><button class="btn" data-act="compat-run"${L.compatLoading ? ' disabled' : ''}>${L.compatLoading ? '<span class="spin"></span>Checking' : ic('refresh') + 'Run again'}</button></div></div></header>
-      <div class="page-body">${!d ? '<div class="callout neutral"><span class="spin"></span><div>Checking your mods. This can take a few seconds.</div></div>' : d.error ? `<div class="err">${h(d.error)}</div>` : compatHtml(d)}</div>`;
+      <div class="page-body">${!d ? '<div class="callout neutral"><span class="spin"></span><div>Checking your mods. This can take a few seconds.</div></div>' : d.error ? `<div class="err">${h(d.error)}</div>` : (d.stale && L.compatLoading ? '<div class="callout neutral stale-note"><span class="spin"></span><div>This is the result of the last check. cpmods is checking your mods again.</div></div>' : '') + compatHtml(d)}</div>`;
     // only the first visit starts a check: a failed one waits for "Run again" (drawing this page must not retry it)
     if (!d) ensureCompat(false);
   }
@@ -3504,6 +3899,18 @@
     if (S.page === 'downloads') renderDlBody();
   }
   function findItem(name) { return libItems().find(m => m.name === name); }
+  // on/off: the list shows the new state at once; it goes back if the server refuses or the job fails
+  function redrawLib() {
+    if (S.page === 'library') { if (!typing()) renderLibBody(); else renderLibList(); }
+    if (S.pane && ['mod', 'files'].includes(S.pane.kind)) renderPane();
+  }
+  async function toggleMod(name, on) {
+    S.optim[name] = { on, at: Date.now(), job: null };
+    redrawLib();
+    const r = await action({ op: on ? 'enable' : 'disable', name });
+    if (!r) { delete S.optim[name]; redrawLib(); return; }
+    if (S.optim[name]) S.optim[name].job = r.job;
+  }
   async function removeMod(name) {
     const m = findItem(name);
     if (!m) return;
@@ -3511,7 +3918,16 @@
     const body = !m.on ? `Forget <b>${h(name)}</b>? It is disabled; its set-aside files are deleted${adopted ? ' (sent to the Recycle Bin)' : ''}.`
       : adopted ? `<b>${h(name)}</b> was installed before cpmods, so its files go to the <b>Recycle Bin</b>. You can restore them from there.`
         : `The files of <b>${h(name)}</b> are deleted from the game folder, and any game files it replaced are restored. To keep it for later, use the switch to disable it instead.`;
-    if (await ask({ title: `Remove ${name}?`, body, ok: 'Remove', danger: true })) action({ op: 'remove', name }, `Removing ${name}`);
+    // requirements only this mod needed: offered ticked (frameworks stay; a mod you turned off still counts as needing them)
+    if (m.modId && srcOf(m) === 'nexus') { try { await fetchMeta(libItems().filter(x => x.modId).map(x => +x.modId)); } catch (e) { /* offline: none offered */ } }
+    const orph = m.modId ? orphansOf(m) : [];
+    if (!orph.length) { if (await ask({ title: `Remove ${name}?`, body, ok: 'Remove', danger: true })) action({ op: 'remove', name }, `Removing ${name}`); return; }
+    const list = orph.map(x => `<label class="check-row"><input type="checkbox" class="check" data-pick="${h(x.name)}" checked><span><b>${h(x.name)}</b> <span class="dim small">${x.on ? '' : 'off, '}needed only by ${h(orph.some(y => y !== x && (reqIdsOf(y) || []).includes(+x.modId)) ? 'what you remove' : name)}</span></span></label>`).join('');
+    const r = await choose({ title: `Remove ${name}?`, body: `<p style="margin-top:0">${body}</p><div class="sub-label">Also remove what only it needed</div><div class="pick-list">${list}</div><p class="dim small">Untick one to keep it.</p>`, options: [{ v: 'go', label: 'Remove', kind: 'danger' }] });
+    if (!r) return;
+    if (!await action({ op: 'remove', name }, `Removing ${name}${r.picked.length ? ` and ${plural(r.picked.length, 'requirement')}` : ''}`)) return;
+    for (const n of r.picked) { try { await api('/api/action', { op: 'remove', name: n }); } catch (e) { toast(`Could not remove ${n}`, e.message, 'bad', 8000); } }
+    refreshState();
   }
 
   // ---------- installs that need a choice: another mod already installed some of the same files ----------
@@ -4004,11 +4420,18 @@
       if (nx) items.push({ label: 'Open on Nexus', act: 'open-url', data: { url: `${NEXUS}/mods/${nx[1]}` }, icon: 'ext' });
       if (m.archive) items.push({ label: 'Open the folder of its download', act: 'reveal-dl', data: { file: m.archive }, icon: 'folder' });
       if (m.fw) items.push({ label: 'Reinstall or update frameworks', act: 'fw-sync', icon: 'refresh' });
+      const sk = skippedOf(m), nu = upOf(m) ? upOf(m).version : fwOf(m) ? fwOf(m).latest : '';
+      if (sk) items.push({ label: 'Allow this update', sub: `${sk} shows as an update again`, act: 'hold-off', data: { name: m.name }, icon: 'refresh' });
+      else if (nu) items.push({ label: 'Keep this version', sub: `Skip ${nu}; a newer one still shows`, act: 'hold-on', data: { name: m.name }, icon: 'pin' });
+      if (m.on) items.push({ label: 'Edit settings files', act: 'cfg-open', data: { name: m.name }, icon: 'code' });
       if (!m.fw) { items.push('-'); items.push({ label: m.on ? 'Remove...' : 'Forget...', act: 'mod-remove', data: { name: m.name }, danger: true }); }
       openMenu(t, items);
     },
     'lib-open': t => { const m = findItem(t.dataset.name); if (!m) { toast('Not in your library', t.dataset.name, 'warn', 3000); return; } if (m.modId) openMod(m.modId); else openFiles(m.name); },
     'lib-view': t => { S.lib.view = t.dataset.v; savePrefs(); renderLibBody(); },
+    'hold-on': t => holdVersion(t.dataset.name, true, t.dataset.file ? { f: +t.dataset.file, v: t.dataset.ver } : null),
+    'hold-off': t => holdVersion(t.dataset.name, false),
+    'cfg-open': t => openCfg(t.dataset.name),
     'open-url': t => sysQuiet({ op: 'open', url: t.dataset.url }, 'Could not open the link'),
     'side-toggle': () => toggleSide(),
     'play-menu': t => openMenu(t, playMenuItems()),
@@ -4141,6 +4564,15 @@
     'sx-all': () => { const open = setOpen(), all = SECTIONS.every(x => open.has(x.k)); prefs.setOpen = all ? [] : SECTIONS.map(x => x.k); savePrefs(); pageSettings($('#page')); },
     'perf-info': () => { prefs.perfInfo = prefs.perfInfo !== true; savePrefs(); pageSettings($('#page')); },
     'conflict-open': t => chooseConflict(t.dataset.archive),
+    'saves-copies': () => runTool({ kind: 'backups', tab: 'saves', plans: {} }, '/api/backups'),
+    'saves-more': t => { const p = S.pane; if (p && p.kind === 'saves') { p.open[t.dataset.pt] = !p.open[t.dataset.pt]; renderPane(); } },
+    'cfg-file': t => { const p = S.pane; if (p && p.kind === 'cfg') cfgLoad(p, t.dataset.path); },
+    'cfg-save': () => { const p = S.pane; if (p && p.kind === 'cfg') cfgSave(p, 'save'); },
+    'cfg-undo': () => { const p = S.pane; if (p && p.kind === 'cfg') cfgSave(p, 'undo'); },
+    'cfg-default': () => { const p = S.pane; if (p && p.kind === 'cfg') cfgSave(p, 'default'); },
+    'cfg-revert': () => { const p = S.pane; if (p && p.kind === 'cfg' && p.cur) { p.cur.text = p.cur.orig; const ta = $('#cfg-text'); if (ta) ta.value = p.cur.orig; cfgCheck(p); } },
+    'palette': () => openPalette(),
+    'look': t => setLook(t.dataset.k, t.dataset.v),
     'bk-tab': t => { const p = S.pane; if (p && p.kind === 'backups') { p.tab = t.dataset.v; renderPane(); } },
     'bk-point': async () => { const r = await bkOp({ op: 'point' }, 'Restore point made'); if (r && !(S.pane && S.pane.kind === 'backups')) openTool('backups'); },
     'bk-plan': t => bkPlan(t.dataset.id),
@@ -4216,10 +4648,14 @@
     else if (t.id === 'v-name' && S.dl.variant) S.dl.variant.name = t.value;
     else if (t.id === 'keys-q' && S.pane && S.pane.kind === 'keys') { S.pane.q = t.value; const box = $('#keyrows'); if (box) box.innerHTML = keyRowsHtml(S.pane); }
     else if (S.pane && S.pane.kind === 'packs' && (t.id === 'pack-code' || t.id === 'pack-name')) S.pane[t.id === 'pack-code' ? 'input' : 'name'] = t.value;
+    else if (t.id === 'cfg-text' && S.pane && S.pane.kind === 'cfg' && S.pane.cur) { S.pane.cur.text = t.value; debounce('cfgck', () => { if (S.pane && S.pane.kind === 'cfg') cfgCheck(S.pane); }, 150); }
   });
   document.addEventListener('change', ev => {
     const t = ev.target, d = t.dataset;
-    if (t.id === 'b-sort') { S.b.sort = t.value; savePrefs(); loadBrowse(true); }
+    if (d.look) setLook(d.look, t.value);
+    else if (d.pt != null && t.matches('input.pt-name')) savePlaythrough(d.pt, { label: t.value.trim() });
+    else if (d.ptprot != null) savePlaythrough(d.ptprot, { protect: t.checked });
+    else if (t.id === 'b-sort') { S.b.sort = t.value; savePrefs(); loadBrowse(true); }
     else if (t.id === 'b-cat') { S.b.cat = t.value; savePrefs(); loadBrowse(true); }
     else if (t.id === 'b-tag') { S.b.tag = t.value; savePrefs(); loadBrowse(true); }
     else if (d.chip) { S.b[d.chip] = t.checked; t.closest('.chip').classList.toggle('on', t.checked); savePrefs(); loadBrowse(true); }
@@ -4239,7 +4675,7 @@
     else if (t.id === 'dl-group') { S.dl.group = t.value; savePrefs(); renderDlBody(); }
     else if (d.usel) { S.lib.updSel[d.usel] = t.checked; renderLibList(); }
     else if (t.id === 'upd-all') { batchable().forEach(m => { S.lib.updSel[m.name] = t.checked; }); renderLibList(); }
-    else if (d.toggle) action({ op: t.checked ? 'enable' : 'disable', name: d.toggle }, `${t.checked ? 'Enabling' : 'Disabling'} ${d.toggle}`);
+    else if (d.toggle) toggleMod(d.toggle, t.checked);
     else if (d.disc && S.pane && S.pane.sel) { S.pane.sel[d.disc] = t.checked; renderPane(); }
     else if (d.bsel && S.pane && S.pane.kind === 'bisect') { S.pane.sel = S.pane.sel || {}; S.pane.sel[d.bsel] = t.checked; S.pane.scope = 'custom'; renderPane(); }
     else if (t.name === 'variant' && S.dl.variant) S.dl.variant.sub = t.value;
@@ -4283,6 +4719,8 @@
     if (ev.key === 'Enter' && ev.target.id === 's-key') { ev.preventDefault(); saveKey(); return; }
     if (ev.key === 'Enter' && ev.target.id === 'prof-name') { ev.preventDefault(); profSave(ev.target.value); return; }
     if ((ev.key === 'b' || ev.key === 'B') && (ev.ctrlKey || ev.metaKey) && !ev.altKey && !typing()) { ev.preventDefault(); toggleSide(); return; }
+    if ((ev.key === 'k' || ev.key === 'K') && (ev.ctrlKey || ev.metaKey) && !ev.altKey) { ev.preventDefault(); openPalette(); return; }
+    if ((ev.key === 's' || ev.key === 'S') && (ev.ctrlKey || ev.metaKey) && !ev.altKey && S.pane && S.pane.kind === 'cfg') { ev.preventDefault(); const b = $('#cfg-save'); if (b && !b.disabled) cfgSave(S.pane, 'save'); return; }
     if (ev.key === '/' && !typing()) { const s = $('#b-q') || $('#c-q') || $('#lib-q') || $('#dl-q') || $('#set-q'); if (s) { ev.preventDefault(); s.focus(); } }
     // color wheels: left/right = color, up/down = strength
     if ((ev.target.id === 'cw' || ev.target.id === 'bw') && /^Arrow/.test(ev.key) && !ev.altKey) {
@@ -4378,6 +4816,13 @@
   }
   function onState(st) {
     S.st = st; S.offline = false;
+    // switches flipped a moment ago: done when the state agrees, dropped when their job failed (or after 2 minutes)
+    let back = false;
+    for (const [n, o] of Object.entries(S.optim)) {
+      const now = st.mods.some(m => m.name === n) ? true : st.disabled.some(m => m.name === n) ? false : null, j = o.job && st.jobs.find(x => x.id === o.job);
+      if (now === o.on || (j && j.status !== 'running') || Date.now() - o.at > 120000) { delete S.optim[n]; back = back || now !== o.on; }
+    }
+    if (back) setTimeout(redrawLib, 0);
     notifyJobs(st);
     const run = !!(st.game && st.game.running);
     if (st.vanilla) S.vanillaRun = true;
@@ -4402,10 +4847,11 @@
       if (S.pane && ['mod', 'col', 'author', 'files', 'bisect', 'crash', 'preview'].includes(S.pane.kind) && (S.pane.data || ['files', 'bisect', 'crash'].includes(S.pane.kind)) && !(typing() && $('#pane').contains(document.activeElement))) renderPane();
     } else if (S.page === 'downloads') { const j = $('#jobs'); if (j) j.innerHTML = jobsHtml(); }
   }
-  async function refreshState() {
+  // wait: the server holds the request until something changes (up to 25 s), so changes show at once without polling
+  async function refreshState(wait) {
     try {
       // the server answers {same:true} when nothing changed since the copy we have
-      const r = await api('/api/state' + (S.stSig ? '?have=' + S.stSig : ''));
+      const r = await api('/api/state' + (S.stSig ? '?have=' + S.stSig + (wait ? '&wait=25' : '') : ''));
       if (r && r.same) { if (S.offline) { S.offline = false; renderBanner(); } return; }
       S.stSig = (r && r.sig) || '';
       onState(r);
@@ -4418,13 +4864,15 @@
     clearTimeout(pollTimer);
     if (polling) return;
     polling = true;
-    try { await refreshState(); } finally { polling = false; }
-    // frameworks still loading: refresh the report the user is looking at
-    const L = S.launch;
-    if (L.data && L.data.settled === false && !L.loading && !document.hidden && Date.now() - (L.at || 0) > 8000 && (S.page === 'reports' || (S.pane && ['mod', 'crash'].includes(S.pane.kind)))) loadLaunch(false);
+    // frameworks still loading: the report the user is looking at refreshes every 8 s, so no long wait meanwhile
+    const L = S.launch, unsettled = () => L.data && L.data.settled === false && !document.hidden && (S.page === 'reports' || (S.pane && ['mod', 'crash'].includes(S.pane.kind)));
+    // visible and not in light mode: wait for changes; otherwise ask on a timer
+    const wait = !document.hidden && !S.lean && !S.offline && !!S.stSig && !unsettled();
+    try { await refreshState(wait); } finally { polling = false; }
+    if (unsettled() && !L.loading && Date.now() - (L.at || 0) > 8000) loadLaunch(false);
     const st = S.st, busy = st && st.jobs.some(j => j.status === 'running'), live = st && st.game && arr(st.game.procs).length;
     // light mode while the game runs: 6 s visible, 60 s hidden
-    pollTimer = setTimeout(pollLoop, S.offline ? 5000 : busy ? (document.hidden ? 5000 : 1000) : document.hidden ? (S.lean ? 60000 : 20000) : S.lean ? 6000 : live ? 2500 : 4000);
+    pollTimer = setTimeout(pollLoop, S.offline ? 5000 : wait && !document.hidden && !S.lean ? 30 : busy ? (document.hidden ? 5000 : 1000) : document.hidden ? (S.lean ? 60000 : 20000) : S.lean ? 6000 : live ? 2500 : 4000);
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) pollLoop(); });
 

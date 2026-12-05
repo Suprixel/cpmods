@@ -90,6 +90,7 @@ $shared.winAppId = if ($Dev) { 'cpmods.CyberpunkMods.Dev' } else { 'cpmods.Cyber
 $exe = Join-Path $Root 'cpmods.exe'
 $shared.winRelaunch = if ($Dev) { $null } elseif (Test-Path -LiteralPath $exe) { '"{0}"' -f $exe } else { '"{0}" -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{1}" -Open' -f (Get-PwshPath), (Join-Path $Root 'server.ps1') }
 $shared.winOpen = $false; $shared.winShow = $false; $shared.lean = $false
+Set-WinPrefs $shared
 
 if ($Dev) { Write-JsonFile $infoFile ([ordered]@{ port = $Port; token = $token; pid = $PID; started = (Get-Date).ToString('s') }) }
 else { Write-ServerInfo $Port $token }
@@ -107,6 +108,24 @@ $pool = [runspacefactory]::CreateRunspacePool(1, 4, $iss, $Host)
 $pool.CleanupInterval = [TimeSpan]::FromMinutes(5)
 $pool.Open()
 $reqs = [Collections.Generic.List[object]]::new()
+# state requests waiting for the next change (?wait=): answered by the main loop when the state key moves, or "same" after up to 25 s
+$waiters = [Collections.Generic.List[object]]::new()
+function Update-Waiters {
+    $now = [datetime]::UtcNow
+    $k = try { Get-UiStateKey $shared } catch { $null }
+    $c = $shared.cache['ui']
+    foreach ($w in @($waiters)) {
+        $changed = -not $c -or $k -ne $c.k -or $w.sig -ne $c.sig
+        if (-not $changed -and $now -lt $w.until) { continue }
+        [void]$waiters.Remove($w)
+        if ($changed) {
+            $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+            [void]$ps.AddCommand('Invoke-CpRequest').AddParameter('Ctx', $w.ctx).AddParameter('Shared', $shared)
+            $reqs.Add([pscustomobject]@{ ps = $ps; h = $ps.BeginInvoke() })
+        }
+        else { $shared.lastSeen = $shared.lastUi = $now; try { Send-Json $w.ctx "{`"same`":true,`"sig`":`"$($w.sig)`"}" } catch { } }
+    }
+}
 
 # .NET keeps memory it no longer needs (~100 MB after reports or the compatibility check);
 # an aggressive collection (~25 ms) hands it back to Windows once things are quiet
@@ -167,7 +186,11 @@ function Update-GameLean {
     # Each launch is noted with its mods, to compare launches that crashed with ones that did not
     try { if ($run) { Set-VanillaSeen; Add-LaunchRecord } else { Close-LaunchRecord } } catch { Write-Note "Launch journal: $($_.Exception.Message)" }
     try {
-        if ($run) { if (Test-SaveBackupDue) { [void](Start-CpJob $shared 'saves' 'Copying your saves' @{ op = 'auto' }) } }
+        if ($run) {
+            if (Test-SaveBackupDue) { [void](Start-CpJob $shared 'saves' 'Copying your saves' @{ op = 'auto' }) }
+            # a playthrough marked "copy before every launch", also when the game starts from Steam (a copy made at Play is not repeated)
+            if (@((Get-Playthroughs).Values | Where-Object { $_.protect }).Count) { [void](Start-CpJob $shared 'saves' 'Copying protected saves' @{ op = 'protect' }) }
+        }
         elseif ((Get-VanillaState).gameSeen) { [void](Start-CpJob $shared 'vanilla' 'Bringing your mods back' @{ op = 'restore' }) }
     }
     catch { Write-Note "Game watch: $($_.Exception.Message)" }
@@ -212,6 +235,7 @@ try {
             if ($shared.winFocus) { $shared.winFocus = $false; try { Add-CpFgType; [void][CpFg]::Focus([IntPtr][long]$shared.winHwnd) } catch { } }
             while ($shared.urls.Count) { $u = "$($shared.urls[0])"; $shared.urls.RemoveAt(0); try { Open-CpLink $u } catch { } }
             Update-GameLean
+            if ($waiters.Count) { Update-Waiters }
             $now = [datetime]::UtcNow
             if ($shared.trimNow) { $shared.trimNow = $false; Invoke-Trim; Clear-WorkingSet; $me.Refresh(); $trim.base = $me.PrivateMemorySize64; $trim.at = $now }
             if (($now - $trim.check).TotalSeconds -ge 5) {
@@ -240,7 +264,12 @@ try {
             if ($c -and $have -and $have -eq $c.sig -and ([datetime]::UtcNow - $c.t).TotalSeconds -le 600) {
                 $same = $false
                 try { $same = (Get-UiStateKey $shared) -eq $c.k } catch { }
-                if ($same) { $shared.lastSeen = $shared.lastUi = [datetime]::UtcNow; try { Send-Json $ctx "{`"same`":true,`"sig`":`"$($c.sig)`"}" } catch { }; continue }
+                if ($same) {
+                    $shared.lastSeen = $shared.lastUi = [datetime]::UtcNow
+                    $wt = 0; [void][int]::TryParse("$($ctx.Request.QueryString['wait'])", [ref]$wt)
+                    if ($wt -gt 0 -and $waiters.Count -lt 8) { $waiters.Add([pscustomobject]@{ ctx = $ctx; sig = $have; until = [datetime]::UtcNow.AddSeconds([Math]::Min($wt, 25)) }); continue }
+                    try { Send-Json $ctx "{`"same`":true,`"sig`":`"$($c.sig)`"}" } catch { }; continue
+                }
             }
         }
         if ($path.StartsWith('/api/') -and $path -ne '/api/state') { $trim.heavy = [datetime]::UtcNow }

@@ -68,7 +68,7 @@ Use-Lock { Invoke-RestorePoint "$($P.id)" $Job }
     saves       = @'
 param($Job, $P, $Shared)
 if ("$($P.op)" -eq 'restore') { return (Restore-Saves "$($P.id)" @($P.names | Where-Object { $_ })) }
-$r = if ("$($P.op)" -eq 'auto') { Invoke-AutoSaveBackup 'The game started with changed mods' } else { Backup-Saves 'Made by you' }
+$r = if ("$($P.op)" -eq 'auto') { Invoke-AutoSaveBackup 'The game started with changed mods' } elseif ("$($P.op)" -eq 'protect') { Invoke-ProtectedSaveBackup } else { Backup-Saves 'Made by you' }
 if ($r) { "Copied $(@($r.saves).Count) saves" } else { 'No saves needed copying' }
 '@
     vanilla     = @'
@@ -125,11 +125,12 @@ $r
 '@
 }
 
-function Send-Bytes($Ctx, [byte[]]$Bytes, [string]$Type, [int]$Code = 200) {
+# -ETag: the page may keep its copy and ask whether it changed (app files, save pictures); everything else is never stored
+function Send-Bytes($Ctx, [byte[]]$Bytes, [string]$Type, [int]$Code = 200, [string]$ETag) {
     $r = $Ctx.Response
     $r.StatusCode = $Code
     $r.ContentType = $Type
-    $r.Headers['Cache-Control'] = 'no-store'
+    if ($ETag) { $r.Headers['Cache-Control'] = 'no-cache'; $r.Headers['ETag'] = $ETag } else { $r.Headers['Cache-Control'] = 'no-store' }
     $r.Headers['X-Content-Type-Options'] = 'nosniff'
     $r.ContentLength64 = $Bytes.Length
     $r.OutputStream.Write($Bytes, 0, $Bytes.Length)
@@ -151,7 +152,16 @@ function Send-Static($Ctx, [string]$Path, $Shared) {
         $txt = [IO.File]::ReadAllText($file).Replace('__CP_TOKEN__', $Shared.token).Replace('__CP_PREFS__', (Get-UiPrefsJson))
         Send-Bytes $Ctx ([Text.Encoding]::UTF8.GetBytes($txt)) $script:Mime[$ext]
     }
-    else { Send-Bytes $Ctx ([IO.File]::ReadAllBytes($file)) $script:Mime[$ext] }
+    else { Send-FileCached $Ctx $file $script:Mime[$ext] }
+}
+# a file the page asked for before: "not changed" (304) and no bytes, so the window also keeps its compiled script
+function Send-FileCached($Ctx, [string]$File, [string]$Type) {
+    $fi = [IO.FileInfo]::new($File)
+    $tag = '"{0:x}-{1:x}"' -f $fi.LastWriteTimeUtc.Ticks, $fi.Length
+    if ($Ctx.Request.Headers['If-None-Match'] -eq $tag) {
+        $r = $Ctx.Response; $r.StatusCode = 304; $r.Headers['ETag'] = $tag; $r.Headers['Cache-Control'] = 'no-cache'; $r.ContentLength64 = 0; $r.OutputStream.Close(); return
+    }
+    Send-Bytes $Ctx ([IO.File]::ReadAllBytes($File)) $Type 200 $tag
 }
 
 function Send-Gql($Ctx, [string]$Raw, $Shared) {
@@ -183,6 +193,14 @@ function Get-Cached($Shared, [string]$Key, [int]$Seconds, [scriptblock]$Make) {
 function Get-UiPrefsFile { Join-Path (Get-CpPaths).state 'ui.json' }
 function Get-UiPrefs { $f = Get-UiPrefsFile; if (Test-Path -LiteralPath $f) { try { $p = Read-JsonFile $f; if ($p -is [hashtable]) { return $p } } catch { } }; @{} }
 function Get-UiPerf { $p = (Get-UiPrefs).perf; if ($p -is [hashtable]) { $p } else { @{} } }
+# what the built-in window reads from the preferences: graphics card, closing the page while minimized, text size
+function Set-WinPrefs($Shared) {
+    $u = Get-UiPrefs; $p = if ($u.perf -is [hashtable]) { $u.perf } else { @{} }
+    $Shared.winGpu = $p.gpu -ne $false
+    $Shared.winPark = "$($p.park)"
+    $z = 0.0
+    $Shared.winZoom = if ([double]::TryParse("$($u.zoom)", [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$z) -and $z -ge 0.8 -and $z -le 1.5) { $z } else { 1.0 }
+}
 # raw file text for the page's inline script; 'null' when missing or broken
 function Get-UiPrefsJson {
     $f = Get-UiPrefsFile
@@ -418,6 +436,7 @@ function Invoke-GameLaunch([string]$Mode) {
     $cfg =[IO.File]::ReadAllText((Join-Path (Get-CpPaths).root 'config.json')) | ConvertFrom-Json
     if (-not $Mode) { $Mode = "$((Get-CpSettings).launchMode)" }
     [void](Invoke-AutoSaveBackup 'Before a launch with changed mods')
+    try { [void](Invoke-ProtectedSaveBackup) } catch { Write-Note "Protected saves copy failed: $($_.Exception.Message)" }
     # launch through explorer so Steam/the game never become children of this hidden server process
     if ($cfg.steamManifest -and $Mode -ne 'direct') {
         $fix = Repair-SteamRunningFlag
@@ -442,7 +461,9 @@ function Invoke-CpRequest {
             Send-Json $Ctx @{ ok = $true }; return
         }
         if (-not $path.StartsWith('/api/')) { Send-Static $Ctx $path $Shared; return }
-        if ($req.Headers['X-Cp-Token'] -ne $Shared.token) { Send-Json $Ctx @{ error = 'bad token' } 403; return }
+        # pictures load through <img>, which sends no headers: their token comes in the address
+        $tok = if ($path -eq '/api/savepic') { $q['t'] } else { $req.Headers['X-Cp-Token'] }
+        if ($tok -ne $Shared.token) { Send-Json $Ctx @{ error = 'bad token' } 403; return }
         $origin = $req.Headers['Origin']
         if ($origin -and $origin -notin "http://localhost:$port", "http://127.0.0.1:$port") { Send-Json $Ctx @{ error = 'bad origin' } 403; return }
         $raw = ''
@@ -457,7 +478,7 @@ function Invoke-CpRequest {
                 if ($q['have'] -eq $c.sig) { Send-Json $Ctx "{`"same`":true,`"sig`":`"$($c.sig)`"}" }
                 else { Send-Json $Ctx ($c.json.Substring(0, $c.json.Length - 1) + ",`"sig`":`"$($c.sig)`"}") }
             }
-            'POST /api/prefs' { Save-UiPrefs $raw; $Shared.winGpu = (Get-UiPerf).gpu -ne $false; Send-Json $Ctx @{ ok = $true } }
+            'POST /api/prefs' { Save-UiPrefs $raw; Set-WinPrefs $Shared; Send-Json $Ctx @{ ok = $true } }
             'POST /api/window' { Request-CpWindow $Shared; Send-Json $Ctx @{ ok = $true } }
             'GET /api/perf' { Send-Json $Ctx (Get-CpPerf $Shared) }
             'GET /api/mouse' { Send-Json $Ctx (Get-CpMouseInfo) }
@@ -503,8 +524,58 @@ function Invoke-CpRequest {
             'GET /api/fwupdates' { Send-Json $Ctx @{ items = @(Get-Cached $Shared 'fwupdates' 1800 { @(Get-FrameworkUpdates) }) } }
             'GET /api/check' { Send-Json $Ctx (Test-Install) }
             'GET /api/compat' {
+                # ?last=1: the result of the previous check (also from before a restart), shown while a new one runs
+                $lf = Join-Path (Get-CpPaths).state 'compat-last.json'
+                if ($q['last']) { Send-Json $Ctx $(if ([IO.File]::Exists($lf)) { [IO.File]::ReadAllText($lf) } else { 'null' }); return }
                 $lr = try { Get-LaunchCached $Shared } catch { $null }
-                Send-Json $Ctx (Test-ModCompat -Loaded (Get-LoadedOkMods $lr) -NxCache (Get-Cached $Shared 'nxinfo' 1800 { [hashtable]::Synchronized(@{}) }))
+                $json = ConvertTo-Json -InputObject (Test-ModCompat -Loaded (Get-LoadedOkMods $lr) -NxCache (Get-Cached $Shared 'nxinfo' 1800 { [hashtable]::Synchronized(@{}) })) -Depth 12 -Compress
+                try { Write-TextAtomic $lf $json } catch { }
+                Send-Json $Ctx $json
+            }
+            # the first page of Discover as last shown, so it shows at once after a restart while Nexus is asked again
+            'GET /api/last' {
+                if ($q['k'] -ne 'discover') { throw 'Unknown key' }
+                $lf = Join-Path (Get-CpPaths).state 'last-discover.json'
+                Send-Json $Ctx $(if ([IO.File]::Exists($lf)) { [IO.File]::ReadAllText($lf) } else { 'null' })
+            }
+            'POST /api/last' {
+                if ($b.k -ne 'discover' -or $raw.Length -gt 1MB) { throw 'Not stored' }
+                Write-TextAtomic (Join-Path (Get-CpPaths).state 'last-discover.json') $raw; Send-Json $Ctx @{ ok = $true }
+            }
+            'GET /api/saves' {
+                # when each protected playthrough was last copied
+                $copies = [ordered]@{}
+                foreach ($c in @(Get-SaveBackups | Where-Object { $_.kind -eq 'protect' })) { foreach ($x in @($c.pts)) { if (-not $copies.Contains("$x")) { $copies["$x"] = $c.at } } }
+                Send-Json $Ctx ([ordered]@{ dir = (Get-GameLocations).saves; saves = @(Get-SaveList); playthroughs = (Get-Playthroughs); copies = $copies })
+            }
+            'GET /api/savepic' {
+                $n = "$($q['n'])"
+                if ($n -notmatch '^[\w\-]+$') { throw 'Unknown save' }
+                $f = Join-Path (Join-Path (Get-GameLocations).saves $n) 'screenshot.png'
+                if (-not [IO.File]::Exists($f)) { Send-Json $Ctx @{ error = 'no picture' } 404; return }
+                Send-FileCached $Ctx $f 'image/png'
+            }
+            'POST /api/saves' {
+                if ("$($b.op)" -ne 'label') { throw "Unknown op $($b.op)" }
+                $all = Set-Playthrough "$($b.id)" "$($b.label)" ([bool]$b.protect)
+                # protected now: copied at once, so a copy exists before the next launch even when it starts from Steam
+                if ($b.protect) { [void](Start-CpJob $Shared 'saves' 'Copying the protected playthrough' @{ op = 'protect' }) }
+                Send-Json $Ctx @{ ok = $true; playthroughs = $all }
+            }
+            'GET /api/modfiles' { Send-Json $Ctx @{ files = @(Get-ModEditFiles "$($q['name'])") } }
+            'GET /api/modfile' { Send-Json $Ctx (Read-ModEditFile "$($q['name'])" "$($q['path'])") }
+            'POST /api/modfile' {
+                $r = switch ("$($b.op)") {
+                    'save' { Save-ModEditFile "$($b.name)" "$($b.path)" "$($b.text)" -Force:([bool]$b.force) }
+                    'undo' { Save-ModEditFile "$($b.name)" "$($b.path)" '' -Undo -Force }
+                    'default' {
+                        $d = Get-ModFileDefault "$($b.name)" "$($b.path)"
+                        if ($null -eq $d) { throw "The mod's download no longer has this file" }
+                        Save-ModEditFile "$($b.name)" "$($b.path)" $d -Force
+                    }
+                    default { throw "Unknown op $($b.op)" }
+                }
+                Send-Json $Ctx $r
             }
             'POST /api/compat' {
                 if ("$($b.op)" -ne 'ignore') { throw "Unknown op $($b.op)" }

@@ -98,6 +98,12 @@ try {
     # the download arrives and installs: UpA is on the new file and no longer listed as an update
     pwsh -NoProfile -Command $inst -args $Sb, 'UpA', 9101, 11, '2'
     Check ([bool](WaitJs '!/UpA/.test(document.querySelector("#lib-list").innerText) && /1 update available/.test(document.getElementById("lib-sum").innerText)' 20000)) 'after install: UpA drops out of Updates'
+    # keep this version: UpB's v2 is skipped (Kept pill, no update count), Allow brings it back
+    [void](Js 'document.body.insertAdjacentHTML("beforeend", "<button id=t-hold data-act=hold-on data-name=UpB></button><button id=t-unhold data-act=hold-off data-name=UpB></button>")')
+    [void](Click '#t-hold')
+    Check ([bool](WaitJs '!/1 update available/.test(document.getElementById("lib-sum").innerText) && !/UpB/.test(document.querySelector("#lib-list").innerText)')) 'keep this version: UpB leaves Updates'
+    [void](Click '#t-unhold')
+    Check ([bool](WaitJs '/1 update available/.test(document.getElementById("lib-sum").innerText)')) 'allow this update: UpB counts as an update again'
     Check (-not @(Get-CdpErrors).Count) "no page errors $(@(Get-CdpErrors) -join ' || ')"
 }
 catch { $script:f++; Write-Host "FAIL (stopped) $($_.Exception.Message)" -ForegroundColor Red }
