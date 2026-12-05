@@ -1,7 +1,7 @@
 # cpmods core: game state, tracked install/remove, frameworks, Nexus API
 $ErrorActionPreference = 'Stop'
 
-$script:AppVersion = '1.13.0'
+$script:AppVersion = '1.14.0'
 # App: the program files. Root: the data (config, state, downloads, backups). They share a folder in a git or older copy
 # (config.json beside the program); an installed copy keeps data in %LOCALAPPDATA%\cpmods, so an update can swap the app folder whole
 $script:App = Split-Path -Parent $PSScriptRoot
@@ -173,15 +173,16 @@ function Format-PatchVersion([string]$V) {
 }
 
 # release day of a game patch: the oldest Steam announcement that names it ("Update 2.3", "Hotfix 2.31"),
-# else the day Steam installed it on this PC
+# else the day Steam installed it on this PC. Posts made before the release ("... is coming!", REDstreams) are skipped,
+# and patch notes that say the update "lands tomorrow" count as the next day
 function Find-PatchDate([string]$Version) {
     $want = Format-PatchVersion $Version
     try {
         # test hook: a saved copy of Steam's answer instead of the network
         $r = if ($env:CPMODS_STEAMNEWS) { [IO.File]::ReadAllText($env:CPMODS_STEAMNEWS) | ConvertFrom-Json }
         else { Invoke-RestMethod -Uri 'https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=1091500&count=100&maxlength=80&feeds=steam_community_announcements' -TimeoutSec 15 -Headers @{ 'User-Agent' = 'cpmods/2.0' } }
-        $hit = @($r.appnews.newsitems | Where-Object { "$($_.title)" -match '(?i)\b(update|patch|hotfix)\b' -and @([regex]::Matches("$($_.title)", '\b\d+\.\d+[a-z]?\b') | Where-Object { (Format-PatchVersion $_.Value) -eq $want }).Count } | Sort-Object { [long]$_.date })[0]
-        if ($hit) { return @{ date = [DateTimeOffset]::FromUnixTimeSeconds([long]$hit.date).UtcDateTime.ToString('yyyy-MM-dd'); source = 'steam' } }
+        $hit = @($r.appnews.newsitems | Where-Object { "$($_.title)" -match '(?i)\b(update|patch|hotfix)\b' -and "$($_.title)" -notmatch '(?i)\bis coming\b|REDstream' -and @([regex]::Matches("$($_.title)", '\b\d+\.\d+[a-z]?\b') | Where-Object { (Format-PatchVersion $_.Value) -eq $want }).Count } | Sort-Object { [long]$_.date })[0]
+        if ($hit) { return @{ date = [DateTimeOffset]::FromUnixTimeSeconds([long]$hit.date).UtcDateTime.AddDays([int]("$($hit.title) $($hit.contents)" -match '(?i)\btomorrow\b')).ToString('yyyy-MM-dd'); source = 'steam' } }
     }
     catch { Write-Note "Steam news not reachable: $($_.Exception.Message)" }
     $man = if ($script:Cfg.steamManifest -and (Test-Path -LiteralPath $script:Cfg.steamManifest)) { [IO.File]::ReadAllText($script:Cfg.steamManifest) } else { '' }

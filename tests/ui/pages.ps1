@@ -64,15 +64,40 @@ try {
     $exe = try { [void](Api '/api/system' @{ op = 'openFile'; path = 'bin\x64\Cyberpunk2077.exe' }); 'opened' } catch { 'refused' }
     Check ($bad -eq 'refused' -and $exe -eq 'refused') 'openFile refuses paths outside the game folder and non-log files'
 
-    # Game page: status, the game version against your mods, programs that hook the game, launch options, saves and backups
+    # Game page: status, launch options, saves and backups, the game version against your mods, programs that hook the game, folders
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/game' })
     Check ([bool](WaitJs '!!document.querySelector(".gm-hero") && /Ready to play/.test(document.querySelector(".gm-hero").innerText)')) 'game: status card'
     Check ([bool](Js '!!document.querySelector("#g-launch [data-setsel=launchMode]") && !!document.querySelector("#g-backups [data-setting=autoRestore]") && !!document.querySelector("#g-patch [data-setting=patchAuto]")')) 'game: patch, launch options, backups'
     Check ([bool](WaitJs '/Mods checked against/.test(document.getElementById("g-patch").innerText) && !document.querySelector("#g-patch .spin")' 20000)) 'game: the patch card after the compatibility check'
-    Check ([bool](WaitJs '!document.querySelector("#g-overlays .spin") && !!document.querySelector("#g-overlays [data-act=overlays-check]")' 20000)) 'game: programs that hook the game'
-    [void](Click '[data-act=folders-menu]'); [void](WaitJs '!document.getElementById("menu").hidden')
-    Check ((Js 'document.querySelectorAll("#menu [data-act=open-loc]").length') -eq 11 -and -not [bool](Js '!!document.getElementById("g-folders")')) 'game: folders in a menu, no folder card'
-    [void](Js 'document.body.click()')
+    Check ((Js '[...document.querySelectorAll(".gm-grid > section")].map(x => x.id).join()') -eq 'g-launch,g-backups,g-patch,g-overlays' -and -not [bool](Js '!!document.querySelector("[data-act=folders-menu]")')) 'game: launch and backups first, no folder menu'
+    # programs that hook the game: one closed line each (the sandbox has a stray version.dll), opened for what to try
+    $ov = '#g-overlays details[data-grp="ov:dll-version.dll"]'
+    Check ([bool](WaitJs "!document.querySelector('#g-overlays .spin') && !!document.querySelector('$ov') && !document.querySelector('$ov').open" 20000)) 'hooks: one closed line per program'
+    [void](Click "$ov summary")
+    Check ([bool](Js "document.querySelector('$ov').open && /What to try/.test(document.querySelector('$ov').innerText) && /bin\\x64\\version\.dll/.test(document.querySelector('$ov').innerText)")) 'hooks: opening one shows what it does, what to try and the file'
+    [void](Js "document.querySelector('$ov').dataset.old = '1'")
+    [void](Click '#g-overlays [data-act=overlays-check]')
+    Check ([bool](WaitJs "(() => { const d = document.querySelector('$ov'); return !!d && !d.dataset.old && d.open; })()" 20000)) 'hooks: Check again keeps the open one open'
+    # folders: their own card again, with what each holds
+    Check ([bool](WaitJs '!document.querySelector("#g-folders .spin") && document.querySelectorAll("#g-folders .fd-row[data-act=open-loc]").length === 11' 20000)) 'folders: own card, 11 folders'
+    $sv = Js "document.querySelector('#g-folders [data-loc=saves]').innerText"
+    Check ($sv -match '3 saves' -and $sv -match 'newest' -and $sv -match 'savedgames' -and (Js "document.querySelector('#g-folders [data-loc=game]').innerText") -match 'free') "folders: counts, newest change, path and free space ($($sv -replace '\s+', ' '))"
+    Check ((Test-Path "$g\red4ext\plugins") -or [bool](Js "document.querySelector('#g-folders [data-loc=red4ext]').disabled && /Not created yet/.test(document.querySelector('#g-folders [data-loc=red4ext]').innerText)")) 'folders: a missing one says so and cannot be opened'
+    [void](Js 'document.getElementById("g-overlays").scrollIntoView({ block: "start" })'); Start-Sleep -Milliseconds 300; Shot 'ui-game-lower.jpg'
+    [void](Js 'document.getElementById("g-folders").scrollIntoView({ block: "end" })'); Start-Sleep -Milliseconds 300; Shot 'ui-game-folders.jpg'
+    [void](Js 'document.getElementById("page").scrollTop = 0')
+    # the side panel (real mouse presses): the page background closes it; a press in a card, or one that starts there and ends outside, does not
+    [void](Click '#g-backups [data-act=tool][data-tool=backups]')
+    Check ([bool](WaitJs '!document.getElementById("paneBox").hidden')) 'panel: Open backups opens the side panel'
+    $inCard = '(r => [r.left + r.width / 2, r.top + r.height / 2])(document.querySelector("#g-launch .setting-text").getBoundingClientRect())'
+    $gap = '(r => [r.left + 30, r.bottom + 8])(document.getElementById("g-launch").getBoundingClientRect())'
+    Check ((Js "(p => document.elementFromPoint(p[0], p[1]).classList.contains('gm-grid'))($gap)") -eq $true) 'panel: the test point is on the background between cards'
+    Press $inCard
+    Check ((Js '!document.getElementById("paneBox").hidden') -eq $true) 'panel: a click inside a card keeps it open'
+    Press $inCard $gap
+    Check ((Js '!document.getElementById("paneBox").hidden') -eq $true) 'panel: a press in a card released on the background keeps it open'
+    Press $gap
+    Check ((WaitJs 'document.getElementById("paneBox").hidden') -eq $true) 'panel: a click on the page background closes it'
     Check ([bool](Js '/Last launch/.test(document.querySelector(".gm-foot").innerText)')) 'game: last launch links to the report'
     Shot 'ui-game.jpg'
     # patch day: a banner on the other pages until Done
@@ -84,6 +109,26 @@ try {
     [void](Click '#g-patch [data-act=patch-done]')
     Check ([bool](WaitJs '!/updated from/.test(document.getElementById("g-patch").innerText)')) 'patch day: Done hides it'
     Check (-not (Api '/api/state').settings.patchPrev) 'patch day: Done clears it'
+    # the game updates while the app is open (state and server stubbed): once the new patch is found, the mod check runs again against it
+    [void](Js @'
+(() => {
+  const real = window.__realFetch = window.fetch, json = j => new Response(JSON.stringify(j), { headers: { 'Content-Type': 'application/json' } });
+  const found = { patchFor: '9.9', patchLabel: '9.9', patchDate: '2030-01-12', patchSource: 'steam' };
+  window.__det = false; window.__cc = 0;
+  window.fetch = async (u, o) => {
+    const s = String(u);
+    if (/\/api\/patch$/.test(s)) { window.__det = true; return json(found); }
+    if (/\/api\/compat$/.test(s) && window.__det) window.__cc++;
+    if (!/\/api\/state/.test(s)) return real(u, o);
+    const j = await (await real(s.replace(/[?&]have=[^&]*/, ''), o)).json();
+    if (j.game) j.game.version = '9.9';
+    if (window.__det && j.settings) Object.assign(j.settings, found);
+    return json(j);
+  };
+})()
+'@)
+    Check ((WaitJs 'window.__cc > 0' 15000) -eq $true) 'patch day: after the new patch is found, the mod check runs again'
+    [void](Js 'window.fetch = window.__realFetch')
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/library' }); [void](WaitJs 'document.querySelector("[data-act=play-menu]")')
     [void](Click '[data-act=play-menu]'); [void](WaitJs '!document.getElementById("menu").hidden')
     [void](Click '#menu [data-act=game-at][data-k=launch]')

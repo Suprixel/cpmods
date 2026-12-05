@@ -625,6 +625,36 @@ try {
     $r = Get-LaunchReport
     Check ((& $stOf $r 'ModT') -eq 'unchecked' -and $r.settled -and [bool]($r.issues | Where-Object title -Match 'not checked')) "T39 the game stopped before TweakXL finished: not checked, not a problem ($(& $stOf $r 'ModT'))"
 
+    Write-Host '--- T40: patch release day from Steam news: posts before the release are skipped, "lands tomorrow" is the next day'
+    $noon = { param($d) [DateTimeOffset]::Parse("$($d)T12:00:00Z", [Globalization.CultureInfo]::InvariantCulture).ToUnixTimeSeconds() }
+    $env:CPMODS_STEAMNEWS = Join-Path $Sb 'steamnews.json'
+    @{ appnews = @{ newsitems = @(
+                @{ title = 'REDstreams - Cyberpunk 2077: Update (9.9) is coming!'; contents = 'A new, free update is coming on January 12'; date = (& $noon '2030-01-10') },
+                @{ title = 'Cyberpunk 2077 Update (9.9) is out now!'; contents = 'Night City changed'; date = (& $noon '2030-01-12') },
+                @{ title = 'Update 9.8 Patch Notes'; contents = 'Update 9.8 lands tomorrow! Here is what changes'; date = (& $noon '2030-01-05') },
+                @{ title = 'Patch 9.81'; contents = 'Patch 9.81 is now live'; date = (& $noon '2030-01-07') }) }
+    } | ConvertTo-Json -Depth 5 | Set-Content $env:CPMODS_STEAMNEWS
+    try {
+        $pd = @{}; foreach ($v in '9.9', '9.8', '9.81', '9.7') { $pd[$v] = Find-PatchDate $v }
+        Check ($pd['9.9'].date -eq '2030-01-12' -and $pd['9.9'].source -eq 'steam') "T40 the release post wins over the earlier 'is coming' stream ($($pd['9.9'].date))"
+        Check ($pd['9.8'].date -eq '2030-01-06') "T40 patch notes that say 'lands tomorrow' count as the next day ($($pd['9.8'].date))"
+        Check ($pd['9.81'].date -eq '2030-01-07') "T40 a hotfix post is its own day ($($pd['9.81'].date))"
+        Check ($pd['9.7'].source -eq 'local') 'T40 a version Steam does not name: the day it was installed here'
+    }
+    finally { Remove-Item Env:CPMODS_STEAMNEWS }
+
+    Write-Host '--- T41: a launch whose end cpmods missed (closed during play) gets it from its RED4ext log at the next launch'
+    $t1 = (Get-Date).AddHours(-3); $ts1 = { param($s) $t1.AddSeconds($s).ToString('yyyy-MM-dd HH:mm:ss.fff') }
+    Set-Content "$g\red4ext\logs\red4ext-$($t1.ToString('yyyy-MM-dd-HH-mm-ss')).log" @("[$(& $ts1 4)] [info    ] [ 1] [RED4ext] RED4ext (v1.31.1) is initializing...", "[$(& $ts1 3000)] [info    ] [ 1] [RED4ext] RED4ext is shutting down...")
+    Write-JsonFile (Get-JournalFile) ([ordered]@{ v = 1; sets = @(, @('ModA')); sessions = @([ordered]@{ at = $t1.ToString('s'); end = $null; set = 0; vanilla = $false; bisect = $false }) })
+    Add-LaunchRecord
+    $js = @((Get-LaunchJournal).sessions)
+    Check ($js.Count -eq 2 -and ([datetime]$js[0].end).ToString('s') -eq $t1.AddSeconds(3000).ToString('s') -and -not $js[1].end) "T41 the open launch ends when its log says the game shut down ($($js[0].end))"
+
+    Write-Host '--- T42: crash reports leave the Windows user name out, in every spelling of the path'
+    $hid = Hide-UserName "C:\Users\Bob Smith\AppData\a.dll | ""C:\\Users\\bob\\AppData"" | c:/users/BOB/Documents | D:\Users\SUPRIX~1\Temp | E:\SteamLibrary\steamapps"
+    Check ($hid -eq "%USERPROFILE%\AppData\a.dll | ""%USERPROFILE%\\AppData"" | %USERPROFILE%/Documents | %USERPROFILE%\Temp | E:\SteamLibrary\steamapps") "T42 every user folder path masked, other paths kept ($hid)"
+
     Write-Host '--- T33: the server refuses requests without the token, from another host or another web page'
     Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'server.ps1') $Sb; Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'ui') $Sb -Recurse
     $env:CPMODS_NOLAUNCH = '1'

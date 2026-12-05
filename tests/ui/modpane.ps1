@@ -22,7 +22,7 @@ $stub = @'
   const desc = ['[size=5][b]Req Root[/b][/size]', '[color=#ff8800]Orange note[/color] and [color=red]red[/color].', 'Run this in the CET console:',
     '[code]Game.GetQuestsSystem():SetFactStr("nci_reset", 1)[/code]', 'Inline [code]x = 1[/code] here.', '[quote=Someone]Quoted [b]bold[/b][/quote]',
     '[spoiler]Hidden text[/spoiler]', '[list][*]One[*]Two[/list]', '[center][i]Centered[/i][/center]', '[url=https://example.com]A link[/url]'].join('\n');
-  const M = [mod(990100, 'Req Root', [req(990101, 'Req Core', ''), req(990102, 'Req Extra', 'Optional, adds more lights'), req(990103, 'Req Multi', 'Required'), req(0, 'Some External Tool', 'Required', true)], desc),
+  const M = [mod(990100, 'Req Root', [req(990101, 'Req Core', ''), req(990102, 'Req Extra', 'Only required if you use photo mode, adds more lights'), req(990103, 'Req Multi', 'Required'), req(0, 'Some External Tool', 'Required', true)], desc),
     mod(990101, 'Req Core', [req(990104, 'Req Deep', 'Needed for the core')]), mod(990102, 'Req Extra', []), mod(990103, 'Req Multi', []), mod(990104, 'Req Deep', [])];
   const file = (id, name) => ({ fileId: id, name, version: '1', category: 'MAIN', date: sec - 3600, sizeInBytes: 1000, description: '' });
   const F = { 990100: [file(1, 'Req Root')], 990101: [file(11, 'Core')], 990102: [file(21, 'Extra')], 990103: [file(31, 'Multi A'), file(32, 'Multi B')], 990104: [file(41, 'Deep')] };
