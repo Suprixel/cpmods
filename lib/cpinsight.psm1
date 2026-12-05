@@ -40,7 +40,19 @@ function Get-FileKind([string]$Rel) {
     if ($r.StartsWith('engine\')) { return 'framework' }
     'other'
 }
-function Get-ModKinds($Files) { @(@($Files) | Where-Object { $_ } | ForEach-Object { Get-FileKind $_ } | Where-Object { $_ -notin 'docs', 'other' } | Sort-Object -Unique) }
+# kind per path, remembered: the launch report and the page state ask for every mod's files again and again
+$script:KindOf = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+function Get-ModKinds($Files) {
+    if ($script:KindOf.Count -gt 50000) { $script:KindOf.Clear() }
+    $k = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($f in @($Files)) {
+        if (-not $f) { continue }
+        $x = $null
+        if (-not $script:KindOf.TryGetValue("$f", [ref]$x)) { $x = Get-FileKind $f; $script:KindOf["$f"] = $x }
+        if ($x -ne 'docs' -and $x -ne 'other') { [void]$k.Add($x) }
+    }
+    @($k)
+}
 
 # file / folder / file name -> owning mod, for attributing log lines and crash modules
 function Get-OwnerMaps($S) {
@@ -54,8 +66,9 @@ function Get-OwnerMaps($S) {
             if (-not $file.ContainsKey($f)) { $file[$f] = $m.name }
             $l = [IO.Path]::GetFileName($f)
             if (-not $leaf.ContainsKey($l)) { $leaf[$l] = $m.name }
+            # a folder already listed has its parents listed too
             $p = [IO.Path]::GetDirectoryName($f)
-            while ($p) { if (-not $dir.ContainsKey($p)) { $dir[$p] = $m.name }; $p = [IO.Path]::GetDirectoryName($p) }
+            while ($p -and -not $dir.ContainsKey($p)) { $dir[$p] = $m.name; $p = [IO.Path]::GetDirectoryName($p) }
         }
     }
     [ordered]@{ file = $file; dir = $dir; leaf = $leaf }
@@ -314,38 +327,50 @@ function Get-LaunchBrief {
 #region crash reports
 # Exception, faulting module and modules found on the crashed thread's stack (scan residue: hints only)
 function Read-MiniDump([string]$Path) {
-    $b = [IO.File]::ReadAllBytes($Path)
-    if ($b.Length -lt 64 -or [Text.Encoding]::ASCII.GetString($b, 0, 4) -ne 'MDMP') { return $null }
-    $n = [BitConverter]::ToUInt32($b, 8); $dr = [int][BitConverter]::ToUInt32($b, 12)
+    # mapped, not loaded: only the few pages read below come from the disk (a dump is ~45 MB)
+    $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+    try {
+        if ($fs.Length -lt 64) { return $null }
+        $mm = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile($fs, [NullString]::Value, 0, [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read, [IO.HandleInheritability]::None, $true)
+        $b = $mm.CreateViewAccessor(0, 0, [IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+        try { Read-MiniDumpView $b $fs.Length } finally { $b.Dispose(); $mm.Dispose() }
+    }
+    finally { $fs.Dispose() }
+}
+function Read-MiniDumpView($b, [long]$Size) {
+    # 'MDMP'
+    if ($b.ReadUInt32(0) -ne 0x504D444D) { return $null }
+    $n = $b.ReadUInt32(8); $dr = [int]$b.ReadUInt32(12)
     $st = @{}
     for ($i = 0; $i -lt $n; $i++) {
         $o = $dr + $i * 12
-        $t = [int][BitConverter]::ToUInt32($b, $o)
-        if ($t -and -not $st.ContainsKey($t)) { $st[$t] = @([int][BitConverter]::ToUInt32($b, $o + 4), [int][BitConverter]::ToUInt32($b, $o + 8)) }
+        $t = [int]$b.ReadUInt32($o)
+        if ($t -and -not $st.ContainsKey($t)) { $st[$t] = @([int]$b.ReadUInt32($o + 4), [int]$b.ReadUInt32($o + 8)) }
     }
     if (-not $st.ContainsKey(4) -or -not $st.ContainsKey(6)) { return $null }
     $mods = [Collections.Generic.List[object]]::new()
-    $r = $st[4][1]; $mn = [BitConverter]::ToUInt32($b, $r)
+    $r = $st[4][1]; $mn = $b.ReadUInt32($r)
     $lo = [uint64]::MaxValue; $hi = [uint64]0
     for ($i = 0; $i -lt $mn; $i++) {
         $o = $r + 4 + $i * 108
-        $base = [BitConverter]::ToUInt64($b, $o)
-        $end = $base + [uint64][BitConverter]::ToUInt32($b, $o + 8)
-        $nr = [int][BitConverter]::ToUInt32($b, $o + 20)
-        $len = [int][BitConverter]::ToUInt32($b, $nr)
-        $mods.Add([pscustomobject]@{ base = $base; end = $end; path = [Text.Encoding]::Unicode.GetString($b, $nr + 4, $len) })
+        $base = $b.ReadUInt64($o)
+        $end = $base + [uint64]$b.ReadUInt32($o + 8)
+        $nr = [int]$b.ReadUInt32($o + 20)
+        $len = [int]$b.ReadUInt32($nr)
+        $nb = [byte[]]::new($len); [void]$b.ReadArray([long]$nr + 4, $nb, 0, $len)
+        $mods.Add([pscustomobject]@{ base = $base; end = $end; path = [Text.Encoding]::Unicode.GetString($nb) })
         if ($base -lt $lo) { $lo = $base }; if ($end -gt $hi) { $hi = $end }
     }
     $find = { param([uint64]$a) foreach ($x in $mods) { if ($a -ge $x.base -and $a -lt $x.end) { return $x } }; $null }
     $e = $st[6][1]
-    $tid = [BitConverter]::ToUInt32($b, $e)
-    $code = [BitConverter]::ToUInt32($b, $e + 8)
-    $addr = [BitConverter]::ToUInt64($b, $e + 24)
-    $np = [BitConverter]::ToUInt32($b, $e + 32)
-    $p0 = if ($np -ge 1) { [BitConverter]::ToUInt64($b, $e + 40) } else { $null }
-    $p1 = if ($np -ge 2) { [BitConverter]::ToUInt64($b, $e + 48) } else { $null }
-    $ctx = [int][BitConverter]::ToUInt32($b, $e + 164)
-    $rsp = [BitConverter]::ToUInt64($b, $ctx + 0x98)
+    $tid = $b.ReadUInt32($e)
+    $code = $b.ReadUInt32($e + 8)
+    $addr = $b.ReadUInt64($e + 24)
+    $np = $b.ReadUInt32($e + 32)
+    $p0 = if ($np -ge 1) { $b.ReadUInt64($e + 40) } else { $null }
+    $p1 = if ($np -ge 2) { $b.ReadUInt64($e + 48) } else { $null }
+    $ctx = [int]$b.ReadUInt32($e + 164)
+    $rsp = $b.ReadUInt64($ctx + 0x98)
     $fm = & $find $addr
     $res = [ordered]@{
         code = ('0x{0:X8}' -f $code); address = ('0x{0:X}' -f $addr)
@@ -360,25 +385,25 @@ function Read-MiniDump([string]$Path) {
     # stack of the crashed thread: thread list, then memory lists
     $sStart = [uint64]0; $sSize = [uint64]0; $sRva = [uint64]0
     if ($st.ContainsKey(3)) {
-        $t = $st[3][1]; $tn = [BitConverter]::ToUInt32($b, $t)
+        $t = $st[3][1]; $tn = $b.ReadUInt32($t)
         for ($i = 0; $i -lt $tn; $i++) {
             $o = $t + 4 + $i * 48
-            if ([BitConverter]::ToUInt32($b, $o) -eq $tid) { $sStart = [BitConverter]::ToUInt64($b, $o + 24); $sSize = [BitConverter]::ToUInt32($b, $o + 32); $sRva = [BitConverter]::ToUInt32($b, $o + 36); break }
+            if ($b.ReadUInt32($o) -eq $tid) { $sStart = $b.ReadUInt64($o + 24); $sSize = $b.ReadUInt32($o + 32); $sRva = $b.ReadUInt32($o + 36); break }
         }
     }
     if (-not $sRva -and $st.ContainsKey(5)) {
-        $ml = $st[5][1]; $cnt = [BitConverter]::ToUInt32($b, $ml)
+        $ml = $st[5][1]; $cnt = $b.ReadUInt32($ml)
         for ($j = 0; $j -lt $cnt; $j++) {
             $d = $ml + 4 + $j * 16
-            $ms = [BitConverter]::ToUInt64($b, $d); $mz = [uint64][BitConverter]::ToUInt32($b, $d + 8)
-            if ($rsp -ge $ms -and $rsp -lt $ms + $mz) { $sStart = $ms; $sSize = $mz; $sRva = [BitConverter]::ToUInt32($b, $d + 12); break }
+            $ms = $b.ReadUInt64($d); $mz = [uint64]$b.ReadUInt32($d + 8)
+            if ($rsp -ge $ms -and $rsp -lt $ms + $mz) { $sStart = $ms; $sSize = $mz; $sRva = $b.ReadUInt32($d + 12); break }
         }
     }
     if (-not $sRva -and $st.ContainsKey(9)) {
-        $ml = $st[9][1]; $cnt = [BitConverter]::ToUInt64($b, $ml); $cur = [BitConverter]::ToUInt64($b, $ml + 8)
+        $ml = $st[9][1]; $cnt = $b.ReadUInt64($ml); $cur = $b.ReadUInt64($ml + 8)
         for ($j = 0; $j -lt $cnt; $j++) {
             $d = $ml + 16 + $j * 16
-            $ms = [BitConverter]::ToUInt64($b, $d); $mz = [BitConverter]::ToUInt64($b, $d + 8)
+            $ms = $b.ReadUInt64($d); $mz = $b.ReadUInt64($d + 8)
             if ($rsp -ge $ms -and $rsp -lt $ms + $mz) { $sStart = $ms; $sSize = $mz; $sRva = $cur; break }
             $cur += $mz
         }
@@ -388,8 +413,8 @@ function Read-MiniDump([string]$Path) {
         $stop = [long][Math]::Min([double]$sSize, [double]($off + 0x3000)) - 8
         $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $frames = [Collections.Generic.List[object]]::new()
-        for ($q = $off; $q -le $stop -and ([long]$sRva + $q + 8) -le $b.Length; $q += 8) {
-            $v = [BitConverter]::ToUInt64($b, [int]([long]$sRva + $q))
+        for ($q = $off; $q -le $stop -and ([long]$sRva + $q + 8) -le $Size; $q += 8) {
+            $v = $b.ReadUInt64([long]$sRva + $q)
             if ($v -lt $lo -or $v -ge $hi) { continue }
             $x = & $find $v
             if (-not $x) { continue }
@@ -532,8 +557,14 @@ function Get-CrashKind($C, $Acr, [bool]$ModRunning) {
 
 # Parsed crash reports, cached in state\crashes.json (a dump is read once), joined with Advanced Crash Reporter's report
 # of the same second; freezes and crashes only that mod recorded are listed too (the game keeps few crash folders)
-function Get-CrashList([int]$Max = 12) {
+$script:CrashLists = @{}
+function Get-CrashList([int]$Max = 12, $Maps) {
     $all = @(Get-CrashFolders)
+    $acrAll = @(Get-AcrReports | Sort-Object time -Descending)
+    # same crash folders, reports, mods and day: the same list (the launch report is rebuilt every few seconds while a launch loads)
+    $key = '{0}|{1}|{2}|{3}' -f ($all.id -join ','), (@(foreach ($r in $acrAll) { "$($r.name):$([IO.File]::GetLastWriteTimeUtc($r.path).Ticks)" }) -join ','), [IO.File]::GetLastWriteTimeUtc((Join-Path (Get-CpPaths).state 'mods.json')).Ticks, (Get-Date).ToString('yyyyMMdd')
+    $hit = $script:CrashLists[$Max]
+    if ($hit -and $hit.k -eq $key) { return $hit.v }
     $folders = @($all | Select-Object -First $Max)
     $cf = Join-Path (Get-CpPaths).state 'crashes.json'
     $cache = @{}
@@ -555,17 +586,20 @@ function Get-CrashList([int]$Max = 12) {
     foreach ($k in @($cache.Keys)) { if (-not $ids.ContainsKey($k)) { $cache.Remove($k); $dirty = $true } }
     if ($dirty) { try { Write-JsonFile $cf $cache } catch { } }
     $s = Get-State
-    $maps = Get-OwnerMaps $s
+    $maps = if ($Maps) { $Maps } else { Get-OwnerMaps $s }
     # module -> owning mod: by game-relative path when the dump has full paths, else by file name of a mod's .dll / .asi
+    # (each dump lists ~300 modules, mostly the same ones: a path is looked up once)
+    $memo = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
     $own = {
         param($p)
-        $rel = Get-RelGamePath $p
-        if ($rel) { if ($maps.file.ContainsKey($rel)) { return $maps.file[$rel] } else { return $null } }
-        $leaf = [IO.Path]::GetFileName("$p")
-        if ($leaf -match '(?i)\.(dll|asi)$' -and $maps.leaf.ContainsKey($leaf)) { return $maps.leaf[$leaf] }
-        $null
+        $k = "$p"
+        if ($memo.ContainsKey($k)) { return $memo[$k] }
+        $rel = Get-RelGamePath $k
+        $leaf = [IO.Path]::GetFileName($k)
+        $r = if ($rel) { if ($maps.file.ContainsKey($rel)) { $maps.file[$rel] } } elseif ($leaf -match '(?i)\.(dll|asi)$' -and $maps.leaf.ContainsKey($leaf)) { $maps.leaf[$leaf] }
+        $memo[$k] = $r
+        $r
     }
-    $acrAll = @(Get-AcrReports | Sort-Object time -Descending)
     $used = @{}
     $fwNames = @{}; foreach ($f in @(Get-Frameworks)) { $fwNames["$($f.name)"] = $true }
     $acrRead = {
@@ -608,7 +642,7 @@ function Get-CrashList([int]$Max = 12) {
             signature = $(if ($d -and $d.module) { "$($d.module)+$($d.offset)" } else { $null })
             module = $(if ($d) { $d.module }); modulePath = $(if ($d) { $d.modulePath }); offset = $(if ($d) { $d.offset }); access = $(if ($d) { $d.access }); target = $(if ($d) { $d.target })
             moduleMod = $mm; stack = $stack
-            plugins = @(if ($d) { foreach ($p in @($d.modules)) { $o = & $own $p; if ($o) { [ordered]@{ file = [IO.Path]::GetFileName($p); mod = $o } } } })
+            plugins = @(if ($d) { foreach ($p in @($d.modules)) { $o = if ($memo.ContainsKey("$p")) { $memo["$p"] } else { & $own $p }; if ($o) { [ordered]@{ file = [IO.Path]::GetFileName($p); mod = $o } } } })
             acr = $acr; suspects = @($sus.Values); same = 0; sameKind = 0
         }
     }
@@ -630,6 +664,7 @@ function Get-CrashList([int]$Max = 12) {
         if ($c.signature) { $c.same = @($list | Where-Object { $_.signature -eq $c.signature }).Count - 1 }
         $c.sameKind = @($list | Where-Object { $_.kind -eq $c.kind }).Count - 1
     }
+    $script:CrashLists[$Max] = @{ k = $key; v = $list }
     $list
 }
 #endregion
@@ -733,7 +768,13 @@ function Read-CetSession([datetime]$Start, [datetime]$End) {
         foreach ($f in @(Get-ChildItem -LiteralPath $md -Directory | ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName "$($_.Name).log") -ErrorAction SilentlyContinue } | Where-Object { $_ -and $_.Length -gt 0 -and $_.LastWriteTime -ge $Start.AddSeconds(-5) })) {
             $n = 0; $cur = $null
             $rel = "bin\x64\plugins\cyber_engine_tweaks\mods\$($f.Directory.Name)\$($f.Name)"
-            foreach ($l in (Read-SharedLines $f.FullName)) {
+            # these logs can keep every session: unless the first line is from this one, walk back to the last line stamped before it
+            $ml = Read-SharedLines $f.FullName
+            $old = $Start.AddSeconds(-5); $from = 0
+            $t = Get-LineTime $ml[0]
+            if (-not $t -or $t -lt $old) { for ($i = $ml.Count - 1; $i -gt 0; $i--) { $t = Get-LineTime $ml[$i]; if ($t -and $t -lt $old) { $from = $i; break } } }
+            for ($i = $from; $i -lt $ml.Count; $i++) {
+                $l = $ml[$i]
                 # lines without a time stamp (traceback frames) belong to the last stamped line, so old sessions stay out
                 $t = Get-LineTime $l
                 if ($t) { $cur = $t }
@@ -841,7 +882,7 @@ function Get-LaunchReport {
     $running = [bool]($gameSt -and $gameSt.running)
     $sessions = @(Get-R4Sessions)
     $crashFolders = @(Get-CrashFolders)
-    $crashes = @(Get-CrashList)
+    $crashes = @(Get-CrashList -Maps $maps)
     $rep = [ordered]@{
         checked = (Get-Date).ToString('s'); game = $gameSt; none = (-not $sessions.Count); session = $null; history = @(); crashes = $crashes
         stages = @(); frameworks = [ordered]@{}; plugins = @(); scripts = $null; cet = $null; xl = $null; tweak = $null; input = $null
@@ -983,8 +1024,11 @@ function Get-LaunchReport {
     $untested = [Collections.Generic.List[string]]::new()
     $plugFail = [Collections.Generic.List[string]]::new()
     $order = @{ error = 0; warn = 1; wait = 2; unchecked = 3; new = 4; ok = 5; assets = 6 }
+    # 150 mods x 10 pipelines took ~0.3 s: problems grouped once, files filtered with array operators
+    $probsOf = @{}
+    foreach ($p in $probs) { if ($p.mod) { if (-not $probsOf.ContainsKey($p.mod)) { $probsOf[$p.mod] = [Collections.Generic.List[object]]::new() }; $probsOf[$p.mod].Add($p) } }
     $modsOut = foreach ($m in $s.mods) {
-        $files = @($m.files | Where-Object { $_ })
+        $files = @(foreach ($x in @($m.files)) { if ($x) { $x } })
         $kinds = @(Get-ModKinds $files)
         $notes = [Collections.Generic.List[object]]::new()
         $lvl = 'ok'
@@ -992,14 +1036,14 @@ function Get-LaunchReport {
         $isNew = $false
         $waitOn = [Collections.Generic.List[string]]::new()
         if ($m.installed) { try { $isNew = ([datetime]$m.installed) -gt $start } catch { } }
-        $dlls = @($files | Where-Object { $_ -like 'red4ext\plugins\*.dll' })
+        $dlls = @($files -like 'red4ext\plugins\*.dll')
         if ($dlls) {
             $hit = @($rep.plugins | Where-Object { $_.file -and $dlls -contains $_.file })
             if ($hit) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "RED4ext loaded $($hit[0].name) $($hit[0].version)" }) }
             elseif (-not $isNew -and -not $done['RED4ext']) { $waitOn.Add('RED4ext') }
             elseif (-not $isNew -and $last.plugins.Count) { $lvl = 'error'; $plugFail.Add($m.name); $notes.Add([ordered]@{ level = 'error'; text = 'RED4ext did not load its plugin (.dll). It may need an update for this game version, or a requirement is missing.'; file = $dlls[0]; log = $r4log }) }
         }
-        $reds = @($files | Where-Object { $_ -like 'r6\scripts\*.reds' })
+        $reds = @($files -like 'r6\scripts\*.reds')
         if ($reds -and -not $isNew -and -not $done['redscript'] -and $present['redscript']) { $waitOn.Add('redscript') }
         elseif ($reds -and $rs -and $rs.thisLaunch) {
             $n = @($reds | Where-Object { $compiled.Contains($_) }).Count
@@ -1007,22 +1051,23 @@ function Get-LaunchReport {
             elseif ($n) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "redscript compiled $n script file$(if ($n -ne 1) { 's' })" }) }
             elseif (-not $isNew) { if ($order['warn'] -lt $order[$lvl]) { $lvl = 'warn' }; $notes.Add([ordered]@{ level = 'warn'; text = 'Its scripts were not in the last compile.'; log = 'r6\logs\redscript_rCURRENT.log' }) }
         }
-        $cetDirs = @($files | Where-Object { $_ -like 'bin\x64\plugins\cyber_engine_tweaks\mods\*\*' } | ForEach-Object { ($_ -split '\\')[5] } | Sort-Object -Unique)
+        $cetDirs = @(foreach ($x in $files -like 'bin\x64\plugins\cyber_engine_tweaks\mods\*\*') { ($x -split '\\')[5] })
+        if ($cetDirs.Count -gt 1) { $cetDirs = @($cetDirs | Sort-Object -Unique) }
         if ($cetDirs -and $cet -and $cet.ran) {
             $ok = @($cetDirs | Where-Object { $cetLoaded.Contains($_) })
             if ($ok) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "Cyber Engine Tweaks loaded it ($($ok -join ', '))" }) }
             elseif (-not $isNew -and -not $done['Cyber Engine Tweaks']) { $waitOn.Add('Cyber Engine Tweaks') }
             elseif (-not $isNew -and $cetLoaded.Count) { if ($order['warn'] -lt $order[$lvl]) { $lvl = 'warn' }; $notes.Add([ordered]@{ level = 'warn'; text = 'Cyber Engine Tweaks did not report loading it.'; log = 'bin\x64\plugins\cyber_engine_tweaks\scripting.log' }) }
         }
-        $xlAll = @($files | Where-Object { $_ -match '\.(xl|archivexl)$' })
-        $xls = @($xlAll | ForEach-Object { [IO.Path]::GetFileName($_) })
+        $xlAll = @($files -match '\.(xl|archivexl)$')
+        $xls = @(foreach ($x in $xlAll) { [IO.Path]::GetFileName($x) })
         if ($xls -and ($xlSet.Count -or $present['ArchiveXL'])) {
             $ok = @($xls | Where-Object { $xlSet.Contains($_) })
             if ($ok) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "ArchiveXL loaded $($ok.Count) rule file$(if ($ok.Count -ne 1) { 's' })" }) }
             elseif (-not $isNew -and -not $done['ArchiveXL']) { if ($present['ArchiveXL']) { $waitOn.Add('ArchiveXL') } }
             elseif (-not $isNew -and ($xlAll | Where-Object { $_ -like 'archive\pc\mod\*' })) { if ($order['warn'] -lt $order[$lvl]) { $lvl = 'warn' }; $notes.Add([ordered]@{ level = 'warn'; text = 'ArchiveXL did not list its .xl file.' }) }
         }
-        $tws = @($files | Where-Object { $_ -match '(?i)^r6\\tweaks\\.+\.(yaml|yml|tweak)$' })
+        $tws = @($files -match '(?i)^r6\\tweaks\\.+\.(yaml|yml|tweak)$')
         if ($tws -and $present['TweakXL']) {
             $n = @($tws | Where-Object { $twRead.Contains($_) }).Count
             if ($n) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "TweakXL read $n tweak file$(if ($n -ne 1) { 's' })" }) }
@@ -1035,10 +1080,10 @@ function Get-LaunchReport {
             'Cyber Engine Tweaks' { if ($cet -and $cet.ran) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "Cyber Engine Tweaks $($cet.version) started and loaded $(@($cet.loaded).Count) Lua mods" }) } }
             'redscript' { if ($rs -and $rs.thisLaunch -and $rs.status -eq 'ok') { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "The script compiler ran: $(@($rs.files).Count) files compiled" }) } }
         }
-        $xmls = @($files | Where-Object { $_ -like 'r6\input\*.xml' })
+        $xmls = @($files -like 'r6\input\*.xml')
         if ($xmls -and -not $isNew -and -not $done['Input Loader'] -and $present['Input Loader']) { $waitOn.Add('Input Loader') }
         if ($xmls -and $docSet.Count) { $ok = @($xmls | Where-Object { $docSet.Contains($_) }); if ($ok) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = 'Input Loader loaded its key bindings' }) } }
-        foreach ($p in @($probs | Where-Object { $_.mod -eq $m.name })) {
+        foreach ($p in $probsOf[$m.name]) {
             # a message seen before in a clean launch, or a harmless one, is only noted; an explained one is at most worth a check
             $pl = if ($p.known -or ($p.note -and $p.note -like 'Harmless*')) { 'info' } elseif ($p.note) { 'warn' } else { $p.level }
             $nt = if ($p.known -and -not $p.note) { 'Also in an earlier launch that closed normally.' } else { $p.note }
@@ -1174,6 +1219,39 @@ public static class CpRdar {
       foreach (var h in hs) if (want.Contains(h) && !res.ContainsKey(h)) res[h] = name;
     }
     return res;
+  }
+  public sealed class Overlap { public int Assets; public Dictionary<string, int> Counts; public Dictionary<string, List<ulong>> Samples; }
+  // archives sharing resource hashes: per pair "a|b" (names in ordinal order, different labels = owners),
+  // how many hashes they share and up to 400 of them; Assets = distinct hashes in all archives
+  public static Overlap Overlaps(string[] paths, string[] names, string[] labels) {
+    var label = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    for (int i = 0; i < names.Length; i++) label[names[i]] = labels[i];
+    var byHash = new Dictionary<ulong, List<string>>();
+    for (int i = 0; i < paths.Length; i++) {
+      ulong[] hs;
+      try { hs = Hashes(paths[i]); } catch { continue; }
+      foreach (var h in hs) {
+        List<string> l;
+        if (byHash.TryGetValue(h, out l)) { if (!l.Contains(names[i])) l.Add(names[i]); }
+        else byHash[h] = new List<string> { names[i] };
+      }
+    }
+    var r = new Overlap { Assets = byHash.Count, Counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase), Samples = new Dictionary<string, List<ulong>>(StringComparer.OrdinalIgnoreCase) };
+    foreach (var kv in byHash) {
+      if (kv.Value.Count < 2) continue;
+      var n = kv.Value.ToArray();
+      Array.Sort(n, StringComparer.Ordinal);
+      for (int i = 0; i < n.Length; i++)
+        for (int j = i + 1; j < n.Length; j++) {
+          if (string.Equals(label[n[i]], label[n[j]], StringComparison.OrdinalIgnoreCase)) continue;
+          var key = n[i] + "|" + n[j];
+          int c; r.Counts.TryGetValue(key, out c); r.Counts[key] = c + 1;
+          List<ulong> s;
+          if (!r.Samples.TryGetValue(key, out s)) r.Samples[key] = s = new List<ulong>();
+          if (s.Count < 400) s.Add(kv.Key);
+        }
+    }
+    return r;
   }
 }
 '@
@@ -1332,33 +1410,15 @@ function Test-ModCompat([hashtable]$Loaded, [hashtable]$NxCache) {
     $archives = @(Get-ChildItem -LiteralPath (Join-Path $game 'archive\pc\mod') -Filter *.archive -File -ErrorAction SilentlyContinue)
     $archives += @(Get-ChildItem -LiteralPath (Join-Path $game 'mods') -Recurse -Filter *.archive -File -ErrorAction SilentlyContinue)
     $label = @{}
-    $byHash = [Collections.Generic.Dictionary[uint64, Collections.Generic.List[string]]]::new()
     foreach ($a in $archives) {
         $rel = [IO.Path]::GetRelativePath($game, $a.FullName).ToLower()
         $label[$a.Name] = if ($owner.ContainsKey($rel)) { $owner[$rel][0] } else { "$($a.Name) (not managed by cpmods)" }
-        try { $hs = Get-ArchiveHashes $a.FullName } catch { continue }
-        foreach ($x in $hs) {
-            $l = $null
-            if ($byHash.TryGetValue($x, [ref]$l)) { if (-not $l.Contains($a.Name)) { $l.Add($a.Name) } }
-            else { $byHash[$x] = [Collections.Generic.List[string]]::new([string[]]@($a.Name)) }
-        }
     }
-    $ov = @{}
-    $ovH = @{}
-    foreach ($kv in $byHash.GetEnumerator()) {
-        if ($kv.Value.Count -lt 2) { continue }
-        $names = [string[]]$kv.Value.ToArray()
-        [Array]::Sort($names, [StringComparer]::Ordinal)
-        for ($i = 0; $i -lt $names.Count; $i++) {
-            for ($j = $i + 1; $j -lt $names.Count; $j++) {
-                if ($label[$names[$i]] -eq $label[$names[$j]]) { continue }
-                $key = "$($names[$i])|$($names[$j])"
-                $ov[$key] = 1 + [int]$ov[$key]
-                if (-not $ovH.ContainsKey($key)) { $ovH[$key] = [Collections.Generic.List[uint64]]::new() }
-                if ($ovH[$key].Count -lt 400) { $ovH[$key].Add($kv.Key) }
-            }
-        }
-    }
+    # shared asset hashes per pair of archives (tens of thousands of hashes: counted in compiled code)
+    Add-CpRdarType
+    $ovr = [CpRdar]::Overlaps([string[]]@($archives.FullName), [string[]]@($archives.Name), [string[]]@($archives | ForEach-Object { $label[$_.Name] }))
+    $ov = $ovr.Counts
+    $ovH = $ovr.Samples
     # which base game archive each shared asset comes from tells what kind of content the two mods fight over
     $where = @{}
     if ($ovH.Count) {
@@ -1449,9 +1509,11 @@ function Test-ModCompat([hashtable]$Loaded, [hashtable]$NxCache) {
     foreach ($m in $s.mods) {
         foreach ($f in @($m.files)) {
             $fl = "$f".ToLower()
-            $p = Join-Path $game $f
             if ($fl.EndsWith('.reds') -and $fl.StartsWith('r6\scripts\')) {
-                try { $txt = [IO.File]::ReadAllText($p) } catch { continue }
+                try { $txt = [IO.File]::ReadAllText([IO.Path]::Join($game, "$f")) } catch { continue }
+                # most script files replace nothing, and the patterns below take ~0.3 s over all of them
+                # (PowerShell 7.7 spends ~13 ms per MB of text passed to a .NET method; operators and the text's own methods are free)
+                if (-not $txt.Contains('@replace')) { continue }
                 $txt = $txt -replace '(?s)/\*.*?\*/', '' -replace '(?m)//.*$', ''
                 foreach ($x in [regex]::Matches($txt, $guard + '@replaceMethod\(\s*(\w+)\s*\)\s*(?:(?:public|private|protected|final|static|native|cb|exec|quest|const|importonly)\s+)*func\s+(\w+)')) {
                     if (-not (& $guardOn $x.Groups[1].Value)) { continue }
@@ -1467,13 +1529,13 @@ function Test-ModCompat([hashtable]$Loaded, [hashtable]$NxCache) {
                 }
             }
             elseif (($fl.StartsWith('r6\tweaks\') -or $fl.StartsWith('red4ext\plugins\')) -and $fl -match '\.(yaml|yml)$') {
-                try { $lines = [IO.File]::ReadAllLines($p) } catch { continue }
-                foreach ($ln in $lines) {
-                    if ($ln -match '^([A-Za-z_][\w.]*)\s*:') {
-                        $k = $Matches[1]
-                        if (-not $tweakRec[$k]) { $tweakRec[$k] = [Collections.Generic.List[string]]::new() }
-                        if (-not $tweakRec[$k].Contains($m.name)) { $tweakRec[$k].Add($m.name) }
-                    }
+                # top-level record names, picked by array operators (a PowerShell line loop takes ~0.5 s for 35k lines of tweaks)
+                try { $keys = [IO.File]::ReadAllLines([IO.Path]::Join($game, "$f")) -match '^[A-Za-z_][\w.]*\s*:' -replace '^([A-Za-z_][\w.]*)\s*:.*$', '$1' } catch { continue }
+                $mn = $m.name
+                foreach ($k in $keys) {
+                    $l = $tweakRec[$k]
+                    if (-not $l) { $tweakRec[$k] = [Collections.Generic.List[string]]::new([string[]]@($mn)) }
+                    elseif (-not $l.Contains($mn)) { $l.Add($mn) }
                 }
             }
         }
@@ -1481,7 +1543,7 @@ function Test-ModCompat([hashtable]$Loaded, [hashtable]$NxCache) {
     $rp = @{}
     foreach ($k in $repl.Keys) { if ($repl[$k].Count -ge 2) { $pk = (@($repl[$k]) | Sort-Object) -join '|'; if (-not $rp[$pk]) { $rp[$pk] = [Collections.Generic.List[string]]::new() }; $rp[$pk].Add($k) } }
     foreach ($pk in $rp.Keys) {
-        $mods = @($pk -split '\|'); $fns = @($rp[$pk])
+        $mods = @($pk -split '\|'); $fns = @($rp[$pk] | Sort-Object)
         $why = [Collections.Generic.List[string]]::new()
         $why.Add("Both replace $($fns.Count) game function$(if ($fns.Count -gt 1) { 's' }) completely ($(($fns | Select-Object -First 3 | ForEach-Object { "$_()" }) -join ', ')$(if ($fns.Count -gt 3) { ', ...' })). Only one replacement can be active, so one mod loses that change.")
         $risk = 'high'
@@ -1494,7 +1556,7 @@ function Test-ModCompat([hashtable]$Loaded, [hashtable]$NxCache) {
     $tp = @{}
     foreach ($k in $tweakRec.Keys) { if ($tweakRec[$k].Count -ge 2) { $pk = (@($tweakRec[$k]) | Sort-Object) -join '|'; if (-not $tp[$pk]) { $tp[$pk] = [Collections.Generic.List[string]]::new() }; $tp[$pk].Add($k) } }
     foreach ($pk in $tp.Keys) {
-        $mods = @($pk -split '\|'); $recs = @($tp[$pk])
+        $mods = @($pk -split '\|'); $recs = @($tp[$pk] | Sort-Object)
         $risk = if ($recs.Count -gt 25) { 'medium' } else { 'low' }
         $why = [Collections.Generic.List[string]]::new()
         $why.Add("$($recs.Count) shared database entr$(if ($recs.Count -eq 1) { 'y' } else { 'ies' }), e.g. $($recs[0]). When both set the same value, only one wins; added list items are usually merged.")
@@ -1529,12 +1591,14 @@ function Test-ModCompat([hashtable]$Loaded, [hashtable]$NxCache) {
     foreach ($m in $s.mods | Where-Object { "$($_.source)" -match 'nexus:' }) {
         $n = $info[[int]$m.modId]
         if (-not $n -or -not $n.description) { continue }
-        $lines = $plain[[int]$m.modId] -split '[\r\n]+|(?<=[\.!?])\s+' | Where-Object { $_ -match '(?i)incompatib|not compatible|conflicts? with|do not use (it |this )?with|don''t use (it |this )?with|(won''t|does not|doesn''t) work with' }
+        $lines = @($plain[[int]$m.modId] -split '[\r\n]+|(?<=[\.!?])\s+') -match '(?i)incompatib|not compatible|conflicts? with|do not use (it |this )?with|don''t use (it |this )?with|(won''t|does not|doesn''t) work with'
         foreach ($line in $lines) {
             foreach ($other in $s.mods) {
                 if ($other.name -eq $m.name -or ($other.modId -and [int]$other.modId -eq [int]$m.modId) -or ($other.modId -and $fwIds -contains [int]$other.modId)) { continue }
-                $hitText = $texts[$other.name] | Where-Object { $line -match [regex]::Escape($_) } | Select-Object -First 1
-                if (-not $hitText -or -not $noted.Add("$($m.name)|$($other.name)")) { continue }
+                # plain loops: a pipeline per sentence and mod cost ~0.5 s and 400 MB a check
+                $hit = $false
+                foreach ($t in $texts[$other.name]) { if ($line.IndexOf($t, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $hit = $true; break } }
+                if (-not $hit -or -not $noted.Add("$($m.name)|$($other.name)")) { continue }
                 $q = $line.Trim(); if ($q.Length -gt 280) { $q = $q.Substring(0, 280) + '...' }
                 $positive = $q -match '(?i)\b(is|are|now|fully)\s+compatible|works? (fine |well )?with|patch for|compatibility patch'
                 $negative = $q -match '(?i)incompatib|not compatible|do not use|don''t use|won''t work|does not work|doesn''t work'
@@ -1552,7 +1616,7 @@ function Test-ModCompat([hashtable]$Loaded, [hashtable]$NxCache) {
         $it.ignored = $ign.Contains($it.key)
     }
     $lo = Get-LoadOrderRules
-    [ordered]@{ checked = (Get-Date).ToString('s'); mods = $s.mods.Count; archives = $archives.Count; assets = $byHash.Count; issues = @($issues); loadOrder = @($lo.Values) }
+    [ordered]@{ checked = (Get-Date).ToString('s'); mods = $s.mods.Count; archives = $archives.Count; assets = $ovr.Assets; issues = @($issues); loadOrder = @($lo.Values) }
 }
 #endregion
 

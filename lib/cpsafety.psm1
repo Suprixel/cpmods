@@ -670,19 +670,22 @@ function Get-KeyMap([string]$UserSettings) {
     # 3. Mod Settings hotkeys; sections are named after the mod's script module or class
     $ini = Join-Path $g 'red4ext\plugins\mod_settings\user.ini'
     if (Test-Path -LiteralPath $ini) {
-        $mod = @{}; $reds = @()
-        foreach ($m in $s.mods) { foreach ($f in @($m.files)) { if ("$f" -like '*.reds') { $reds += , @("$f", $m.name) } } }
+        $mod = @{}; $reds = [Collections.Generic.List[object]]::new(); $text = @{}
+        foreach ($m in $s.mods) { foreach ($f in @($m.files)) { if ("$f" -like '*.reds') { $reds.Add(@("$f", $m.name)) } } }
         foreach ($r in $reds) {
-            $p = Join-Path $g $r[0]
-            if (-not (Test-Path -LiteralPath $p)) { continue }
-            $mm = [regex]::Match([IO.File]::ReadAllText($p), '(?m)^\s*module\s+([\w.]+)')
-            if ($mm.Success -and -not $mod.ContainsKey($mm.Groups[1].Value)) { $mod[$mm.Groups[1].Value] = $r[1] }
+            $p = [IO.Path]::Join($g, $r[0])
+            if (-not [IO.File]::Exists($p)) { continue }
+            # operators, not [regex] calls: PowerShell 7.7 spends ~13 ms per MB of text passed to a .NET method
+            $text[$r[0]] = [IO.File]::ReadAllText($p)
+            if ($text[$r[0]] -cmatch '(?m)^\s*module\s+([\w.]+)' -and -not $mod.ContainsKey($Matches[1])) { $mod[$Matches[1]] = $r[1] }
         }
         $whoOf = {
             param($sec)
             if ($sec -match '^(.+)\.[^.]+$' -and $mod.ContainsKey($Matches[1])) { return $mod[$Matches[1]] }
-            $hit = $reds | Where-Object { (Test-Path -LiteralPath (Join-Path $g $_[0])) -and (Select-String -LiteralPath (Join-Path $g $_[0]) -Pattern "class\s+$([regex]::Escape(($sec -split '\.')[-1]))\b" -Quiet) } | Select-Object -First 1
-            if ($hit) { $hit[1] } else { $sec }
+            # the texts read above, not a Select-String per file (~0.7 s); same rule: on one line, any case
+            $rx = "(?im)class[^\S\r\n]+$([regex]::Escape(($sec -split '\.')[-1]))\b"
+            foreach ($r in $reds) { $t = $text[$r[0]]; if ($null -ne $t -and $t -match $rx) { return $r[1] } }
+            $sec
         }
         $sec = ''; $secWho = @{}
         foreach ($ln in [IO.File]::ReadAllLines($ini)) {

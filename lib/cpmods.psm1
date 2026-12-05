@@ -1,7 +1,7 @@
 # cpmods core: game state, tracked install/remove, frameworks, Nexus API
 $ErrorActionPreference = 'Stop'
 
-$script:AppVersion = '1.15.1'
+$script:AppVersion = '1.15.2'
 # App: the program files. Root: the data (config, state, downloads, backups). They share a folder in a git or older copy
 # (config.json beside the program); an installed copy keeps data in %LOCALAPPDATA%\cpmods, so an update can swap the app folder whole
 $script:App = Split-Path -Parent $PSScriptRoot
@@ -1160,7 +1160,7 @@ function Complete-NexusDownload([string]$Archive, [Collections.IDictionary]$Meta
 function Test-Install {
     $s = Get-State
     $missing = foreach ($m in $s.mods) {
-        $miss = @(@($m.files) | Where-Object { -not (Test-Path -LiteralPath (Join-Path $script:Game $_)) })
+        $miss = @(foreach ($f in @($m.files)) { $p = [IO.Path]::Join($script:Game, "$f"); if (-not ([IO.File]::Exists($p) -or [IO.Directory]::Exists($p))) { $f } })
         if ($miss) { [ordered]@{ name = $m.name; count = $miss.Count; sample = $miss[0] } }
     }
     $logs = @(Get-ChildItem -LiteralPath (Join-Path $script:Game 'red4ext\logs'), (Join-Path $script:Game 'r6\logs') -File -Filter *.log -ErrorAction SilentlyContinue) +
@@ -1291,19 +1291,24 @@ function Find-ExistingMods([switch]$IncludeTracked) {
     foreach ($sub in 'r6\scripts', 'r6\tweaks', 'r6\input') {
         foreach ($e in Get-ChildItem -LiteralPath (Join-Path $g $sub) -Force -ErrorAction SilentlyContinue) {
             $r = & $rel $e.FullName
+            # a tracked mod's folder is skipped by $add anyway: not listed first
+            if ($ownedDirs.Contains($r)) { continue }
             $files = if ($e.PSIsContainer) { & $filesUnder $e.FullName } else { @($r) }
             & $add (Get-UnitKey $e.Name) ($e.Name -replace '\.(reds|yaml|yml|xml)$', '') $r $files
         }
     }
     foreach ($d in Get-ChildItem -LiteralPath (Join-Path $g 'bin\x64\plugins\cyber_engine_tweaks\mods') -Directory -ErrorAction SilentlyContinue) {
-        & $add (Get-UnitKey $d.Name) $d.Name (& $rel $d.FullName) (& $filesUnder $d.FullName)
+        $r = & $rel $d.FullName; if ($ownedDirs.Contains($r)) { continue }
+        & $add (Get-UnitKey $d.Name) $d.Name $r (& $filesUnder $d.FullName)
     }
     foreach ($d in Get-ChildItem -LiteralPath (Join-Path $g 'red4ext\plugins') -Directory -ErrorAction SilentlyContinue) {
         if ($script:FwPluginDirs -contains $d.Name.ToLower()) { continue }
-        & $add (Get-UnitKey $d.Name) $d.Name (& $rel $d.FullName) (& $filesUnder $d.FullName)
+        $r = & $rel $d.FullName; if ($ownedDirs.Contains($r)) { continue }
+        & $add (Get-UnitKey $d.Name) $d.Name $r (& $filesUnder $d.FullName)
     }
     foreach ($d in Get-ChildItem -LiteralPath (Join-Path $g 'mods') -Directory -ErrorAction SilentlyContinue) {
-        & $add ('redmod' + (Get-UnitKey $d.Name)) $d.Name (& $rel $d.FullName) (& $filesUnder $d.FullName)
+        $r = & $rel $d.FullName; if ($ownedDirs.Contains($r)) { continue }
+        & $add ('redmod' + (Get-UnitKey $d.Name)) $d.Name $r (& $filesUnder $d.FullName)
     }
     foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $g 'bin\x64\plugins') -Filter *.asi -File -ErrorAction SilentlyContinue) + @(Get-ChildItem -LiteralPath (Join-Path $g 'bin\x64') -Filter *.asi -File -ErrorAction SilentlyContinue)) {
         $r = & $rel $f.FullName
