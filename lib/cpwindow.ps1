@@ -163,7 +163,8 @@ function global:New-CpWebView {
     $wv.CreationProperties = $cp
     $wv.add_CoreWebView2InitializationCompleted($W.onInit)
     $W.form.Controls.Add($wv)
-    $W.wv = $wv; $W.low = $null; $W.susp = $false; $W.trimAt = $null; $W.state = ''
+    # a new page gets 10 s to load before it is trimmed or suspended (minimized, or the game in front)
+    $W.wv = $wv; $W.low = $null; $W.susp = $false; $W.trimAt = [datetime]::UtcNow.AddSeconds(-290); $W.state = ''
 }
 function global:Clear-CpWinSet($Core) {
     try { $infos = $Core.Environment.GetProcessInfos() } catch { return }
@@ -190,10 +191,14 @@ function Show-CpWindow {
 
     # no background services; picture cache on disk capped at 50 MB
     $a = '--disable-background-networking --disable-component-update --disable-breakpad --disable-domain-reliability --disk-cache-size=52428800 --disable-features=msSmartScreenProtection,msWebOOUI,msPdfOOUI'
-    if ($ui -and $ui.perf -and $ui.perf.gpu -eq $false) { $a += ' --disable-gpu --disable-gpu-compositing' }
     # test hook: -Dev window only, port from CPMODS_CDP
     if ($env:CPMODS_CDP -and $S.winTitle -like '*(dev)') { $a += " --remote-debugging-port=$([int]$env:CPMODS_CDP)" }
-    $global:CpW = @{ form = $form; wv = $null; udf = $DataDir; args = $a; onInit = $null; tries = 0; rebuild = $false; why = ''; min = $false; minAt = $null; susp = $false; trimAt = $null; last = 'Normal'; low = $null; freeAt = $null; framed = $false; strip = [Math]::Max(3, [int][Math]::Round(4 * $sc)); state = '' }
+    # drawn with the CPU when the Settings switch is off, and while the game runs (light mode): no graphics memory taken from it
+    $S.winGpu = -not ($ui -and $ui.perf -and $ui.perf.gpu -eq $false)
+    $sw = -not $S.winGpu -or $S.lean
+    $cpu = ' --disable-gpu --disable-gpu-compositing'
+    $global:CpW = @{ form = $form; wv = $null; udf = $DataDir; base = $a; cpu = $cpu; args = $a + $(if ($sw) { $cpu }); gpu = $S.winGpu; sw = $sw; swapping = $false; old = $null; swapAt = $null; url = $null
+        onInit = $null; tries = 0; rebuild = $false; why = ''; min = $false; minAt = $null; susp = $false; trimAt = $null; last = 'Normal'; low = $null; freeAt = $null; framed = $false; strip = [Math]::Max(3, [int][Math]::Round(4 * $sc)); state = '' }
 
     $global:CpW.onInit = {
             param($s, $e)
@@ -229,10 +234,11 @@ function Show-CpWindow {
                     param($x, $a)
                     $k = "$($a.ProcessFailedKind)"
                     if ($k -match 'RenderProcess') { try { $global:CpW.wv.CoreWebView2.Reload() } catch { } }
-                    elseif ($k -eq 'BrowserProcessExited') { $global:CpW.why = "WebView2 browser process ended (exit code $($a.ExitCode))"; $global:CpW.rebuild = $true }
+                    elseif ($k -eq 'BrowserProcessExited' -and -not $global:CpW.swapping) { $global:CpW.why = "WebView2 browser process ended (exit code $($a.ExitCode))"; $global:CpW.rebuild = $true }
                 })
             $S.winPid = $c.BrowserProcessId
-            $c.Navigate($S.winUrl)
+            # after a change of drawing mode, back on the page it showed
+            $c.Navigate($(if ($W.url) { $W.url } else { $S.winUrl })); $W.url = $null
         }
     New-CpWebView
     $form.add_Shown({ [void]$global:CpW.wv.EnsureCoreWebView2Async($null) })
@@ -243,7 +249,7 @@ function Show-CpWindow {
             if (-not $min) { $W.last = $f.WindowState; Set-CpFrame $W.framed; Send-CpWinState }
             if ($min -eq $W.min) { return }
             $W.min = $min; $W.minAt = [datetime]::UtcNow; $W.susp = $false; $W.trimAt = $null
-            $W.wv.Visible = -not $min
+            if ($W.wv) { $W.wv.Visible = -not $min }
         })
     $form.add_FormClosing({
             $f = $global:CpW.form; $sc = $f.DeviceDpi / 96.0
@@ -269,9 +275,25 @@ function Show-CpWindow {
                 $S.winNote = "Built-in window: $($W.why); starting it again ($($W.tries)/3)"
                 New-CpWebView; [void]$W.wv.EnsureCoreWebView2Async($null); return
             }
+            $now = [datetime]::UtcNow
+            # another drawing mode needs another browser process on the same data folder: the old one leaves first (stopped after 15 s)
+            if ($W.swapping) {
+                if ($W.old -and -not $W.old.HasExited) { if (($now - $W.swapAt).TotalSeconds -ge 15) { try { $W.old.Kill() } catch { } }; return }
+                if ($W.old) { $W.old.Dispose(); $W.old = $null }
+                $W.swapping = $false; $W.args = $W.base + $(if ($W.sw) { $W.cpu })
+                New-CpWebView; [void]$W.wv.EnsureCoreWebView2Async($null); return
+            }
             $c = $W.wv.CoreWebView2
             if (-not $c) { return }
-            $now = [datetime]::UtcNow
+            # the page reloads, so a change for the game waits until nobody looks at the window; the Settings switch applies at once
+            $asked = $S.winGpu -ne $W.gpu; $W.gpu = $S.winGpu
+            $sw = -not $W.gpu -or $S.lean
+            if ($sw -ne $W.sw -and ($asked -or $W.min -or [Windows.Forms.Form]::ActiveForm -ne $f)) {
+                $W.sw = $sw; $W.swapping = $true; $W.swapAt = $now; $W.url = "$($c.Source)"
+                $W.old = try { [Diagnostics.Process]::GetProcessById($c.BrowserProcessId) } catch { $null }
+                $f.Controls.Remove($W.wv); try { $W.wv.Dispose() } catch { }; $W.wv = $null
+                return
+            }
             if ($S.winFree) { $S.winFree = $false; $W.freeAt = $now; Clear-CpWinSet $c }
             $low = [bool]($S.lean -or $W.min -or ($W.freeAt -and ($now - $W.freeAt).TotalSeconds -lt 8))
             if ($low -ne $W.low) { $W.low = $low; try { $c.MemoryUsageTargetLevel = $(if ($low) { 'Low' } else { 'Normal' }) } catch { } }

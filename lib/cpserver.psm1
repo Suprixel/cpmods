@@ -457,7 +457,7 @@ function Invoke-CpRequest {
                 if ($q['have'] -eq $c.sig) { Send-Json $Ctx "{`"same`":true,`"sig`":`"$($c.sig)`"}" }
                 else { Send-Json $Ctx ($c.json.Substring(0, $c.json.Length - 1) + ",`"sig`":`"$($c.sig)`"}") }
             }
-            'POST /api/prefs' { Save-UiPrefs $raw; Send-Json $Ctx @{ ok = $true } }
+            'POST /api/prefs' { Save-UiPrefs $raw; $Shared.winGpu = (Get-UiPerf).gpu -ne $false; Send-Json $Ctx @{ ok = $true } }
             'POST /api/window' { Request-CpWindow $Shared; Send-Json $Ctx @{ ok = $true } }
             'GET /api/perf' { Send-Json $Ctx (Get-CpPerf $Shared) }
             'GET /api/mouse' { Send-Json $Ctx (Get-CpMouseInfo) }

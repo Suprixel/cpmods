@@ -234,8 +234,8 @@
     applyPerfClasses(); applyLean(); IMG.trim();
     if (S.pane) renderPane();
     if (S.page === 'settings') renderPage();
-    const later = key === 'window' || key === 'gpu';
-    toast('Saved', later ? 'Applies the next time cpmods opens.' : '', 'ok', later ? 4000 : 1500);
+    const later = key === 'window';
+    toast('Saved', later ? 'Applies the next time cpmods opens.' : key === 'gpu' ? 'The window reloads to apply it.' : '', 'ok', later || key === 'gpu' ? 4000 : 1500);
   }
   // light mode while the game runs: Reports page, every picture unloaded, slower refresh (the server lowers itself too)
   function applyLean() {
@@ -1994,7 +1994,7 @@
       <div class="toolbar perf-tools"><button class="btn sm" data-act="perf-free">Free memory now</button><button class="btn sm ghost" data-act="perf-refresh">Measure again</button><span class="spacer"></span><button class="link-btn small" data-act="perf-info" aria-pressed="${info}">${info ? 'Hide memory numbers' : 'Show memory numbers'}</button></div>
       <div class="sub-label">Disk space</div><div id="disk-now">${diskHtml()}</div>
       <div class="sub-label">While the game runs</div>
-      ${row('Lighter while the game runs', 'Reports page only, no pictures, slower refresh, lower priority.', 'Measured: window 167 to 43 MB, server 110 to 26 MB (Task Manager). Minimizing cpmods frees memory the same way.', sw('lean', 'Lighter while the game runs'))}
+      ${row('Lighter while the game runs', 'Reports page only, no pictures, no graphics card, slower refresh, lower priority.', 'Measured: window 167 to 43 MB, server 110 to 26 MB (Task Manager), and the 100 to 300 MB of graphics memory the window holds go back to the game. Minimizing cpmods frees memory the same way.', sw('lean', 'Lighter while the game runs'))}
       <div class="sub-label">Pictures</div>
       <div class="set-grid">
       ${row('Tile pictures', 'On Discover and Collections.', `About 20 on screen: large ${fmtMb(20 * PIC_MB.large)}, small ${fmtMb(20 * PIC_MB.small)}.`, sel('pics', 'Tile pictures', [['large', 'Large'], ['small', 'Small'], ['off', 'Off']]))}
@@ -2007,10 +2007,10 @@
       <div class="set-grid">
       ${row('Effects', 'Blurred backdrops, loading animations.', 'Off saves a little graphics and CPU work.', sw('fx', 'Effects'))}
       ${row('App window', 'Built-in (part of Windows) or your browser. Next start.', '', sel('window', 'App window', [['app', 'Built-in'], ['browser', 'My browser']]))}
-      ${row('Graphics card', 'Off draws the window with the CPU. Next start.', GPU_NOTE, sw('gpu', 'Use the graphics card for the window'))}
+      ${row('Graphics card', 'Off draws the window with the CPU. While the game runs, light mode does that anyway.', GPU_NOTE, sw('gpu', 'Use the graphics card for the window'))}
       </div>`;
   }
-  const GPU_NOTE = 'Measured off: 28 MB less in use, 150 MB less reserved, no graphics memory; scrolling uses a bit more CPU.';
+  const GPU_NOTE = 'Measured off: 15 to 30 MB less in use, 150 to 350 MB less reserved, no graphics memory (100 to 300 MB with it on), but scrolling a big window takes several times more CPU.';
   // disk space: mods in the game folder, cpmods' own data, free space, and what a cleanup can delete safely
   function diskHtml() {
     const d = S.disk;
