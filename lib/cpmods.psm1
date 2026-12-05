@@ -1,7 +1,7 @@
 # cpmods core: game state, tracked install/remove, frameworks, Nexus API
 $ErrorActionPreference = 'Stop'
 
-$script:AppVersion = '1.12.0'
+$script:AppVersion = '1.13.0'
 # App: the program files. Root: the data (config, state, downloads, backups). They share a folder in a git or older copy
 # (config.json beside the program); an installed copy keeps data in %LOCALAPPDATA%\cpmods, so an update can swap the app folder whole
 $script:App = Split-Path -Parent $PSScriptRoot
@@ -132,8 +132,9 @@ function Get-ArchiveFileList([string]$Archive) {
 
 #region settings / state / queue
 function Get-CpSettings {
+    # patchFor: game version the patch name and date were found for; patchPrev/patchAt: the version before and when the game updated
     $s = [ordered]@{ patchLabel = '2.5'; patchDate = '2026-10-22'; autoInstall = $true; autoNext = $true; browser = ''; launchMode = 'steam'; reportOnExit = $true; warnRisk = $true
-        askOverwrite = $true; saveBackup = $true; saveKeep = 5; autoRestore = $true; pruneOld = $true
+        askOverwrite = $true; saveBackup = $true; saveKeep = 5; autoRestore = $true; pruneOld = $true; patchAuto = $true; patchFor = ''; patchSource = ''; patchPrev = ''; patchAt = ''
     }
     if (Test-Path -LiteralPath $script:SettingsFile) {
         $j = Read-JsonFile $script:SettingsFile
@@ -151,7 +152,8 @@ function Save-CpSettings($Changes) {
         if (-not $cur.Contains($k)) { continue }
         $v = $Changes[$k]
         if ($k -eq 'patchDate') { [void][datetime]::ParseExact("$v", 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture); $v = "$v" }
-        elseif ($k -in 'autoInstall', 'autoNext', 'reportOnExit', 'warnRisk', 'askOverwrite', 'saveBackup', 'autoRestore', 'pruneOld') { $v = [bool]$v }
+        elseif ($k -in 'autoInstall', 'autoNext', 'reportOnExit', 'warnRisk', 'askOverwrite', 'saveBackup', 'autoRestore', 'pruneOld', 'patchAuto') { $v = [bool]$v }
+        elseif ($k -in 'patchFor', 'patchSource', 'patchPrev', 'patchAt') { $v = "$v".Trim() }
         elseif ($k -eq 'saveKeep') { $v = [int]$v; if ($v -lt 1 -or $v -gt 30) { throw 'saveKeep must be 1 to 30' } }
         elseif ($k -eq 'launchMode') { $v = "$v"; if ($v -notin 'steam', 'direct') { throw 'launchMode must be steam or direct' } }
         elseif ($k -eq 'browser') { $v = "$v".Trim(); if ($v -and -not (Test-Path -LiteralPath $v -PathType Leaf)) { throw "Browser not found: $v" } }
@@ -163,6 +165,48 @@ function Save-CpSettings($Changes) {
 }
 
 function Get-Frameworks { @(Read-JsonFile $script:FwFile) }
+
+# a game version as a patch name: "2.50" and "2.5" are the same patch
+function Format-PatchVersion([string]$V) {
+    $m = [regex]::Match("$V".Trim(), '^(\d+)\.(\d+?)0*([a-z]?)$')
+    if ($m.Success) { "$($m.Groups[1].Value).$($m.Groups[2].Value)$($m.Groups[3].Value)" } else { "$V".Trim() }
+}
+
+# release day of a game patch: the oldest Steam announcement that names it ("Update 2.3", "Hotfix 2.31"),
+# else the day Steam installed it on this PC
+function Find-PatchDate([string]$Version) {
+    $want = Format-PatchVersion $Version
+    try {
+        # test hook: a saved copy of Steam's answer instead of the network
+        $r = if ($env:CPMODS_STEAMNEWS) { [IO.File]::ReadAllText($env:CPMODS_STEAMNEWS) | ConvertFrom-Json }
+        else { Invoke-RestMethod -Uri 'https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/?appid=1091500&count=100&maxlength=80&feeds=steam_community_announcements' -TimeoutSec 15 -Headers @{ 'User-Agent' = 'cpmods/2.0' } }
+        $hit = @($r.appnews.newsitems | Where-Object { "$($_.title)" -match '(?i)\b(update|patch|hotfix)\b' -and @([regex]::Matches("$($_.title)", '\b\d+\.\d+[a-z]?\b') | Where-Object { (Format-PatchVersion $_.Value) -eq $want }).Count } | Sort-Object { [long]$_.date })[0]
+        if ($hit) { return @{ date = [DateTimeOffset]::FromUnixTimeSeconds([long]$hit.date).UtcDateTime.ToString('yyyy-MM-dd'); source = 'steam' } }
+    }
+    catch { Write-Note "Steam news not reachable: $($_.Exception.Message)" }
+    $man = if ($script:Cfg.steamManifest -and (Test-Path -LiteralPath $script:Cfg.steamManifest)) { [IO.File]::ReadAllText($script:Cfg.steamManifest) } else { '' }
+    $lu = [regex]::Match($man, '"LastUpdated"\s+"(\d+)"').Groups[1].Value
+    if ($lu) { return @{ date = [DateTimeOffset]::FromUnixTimeSeconds([long]$lu).LocalDateTime.ToString('yyyy-MM-dd'); source = 'local' } }
+    $exe = Join-Path $script:Game 'bin\x64\Cyberpunk2077.exe'
+    if (Test-Path -LiteralPath $exe) { return @{ date = (Get-Item -LiteralPath $exe).LastWriteTime.ToString('yyyy-MM-dd'); source = 'local' } }
+    $null
+}
+
+# the patch mods are checked against follows the game: found again when its version changes (or with -Force)
+function Update-PatchInfo([switch]$Force) {
+    $s = Get-CpSettings
+    $g = Get-GameState
+    if (-not $g.version) { return $s }
+    $ver = Format-PatchVersion $g.version
+    if (-not $Force -and ($s.patchAuto -eq $false -or (Format-PatchVersion $s.patchFor) -eq $ver)) { return $s }
+    $f = Find-PatchDate $ver
+    if (-not $f) { return $s }
+    $ch = [ordered]@{ patchFor = $ver; patchLabel = $ver; patchDate = $f.date; patchSource = $f.source }
+    # a version after one already seen: the game updated (patch day)
+    if ($s.patchFor -and (Format-PatchVersion $s.patchFor) -ne $ver) { $ch.patchPrev = Format-PatchVersion $s.patchFor; $ch.patchAt = (Get-Date).ToString('s') }
+    Write-Note "Game patch $ver, released $($f.date) ($(if ($f.source -eq 'steam') { 'Steam announcement' } else { 'day Steam installed it' }))"
+    Save-CpSettings $ch
+}
 
 function Get-State {
     $s = if (Test-Path -LiteralPath $script:StateFile) { Read-JsonFile $script:StateFile } else { $null }

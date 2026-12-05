@@ -64,12 +64,26 @@ try {
     $exe = try { [void](Api '/api/system' @{ op = 'openFile'; path = 'bin\x64\Cyberpunk2077.exe' }); 'opened' } catch { 'refused' }
     Check ($bad -eq 'refused' -and $exe -eq 'refused') 'openFile refuses paths outside the game folder and non-log files'
 
-    # Game page: status, launch options, saves and backups, folders
+    # Game page: status, the game version against your mods, programs that hook the game, launch options, saves and backups
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/game' })
     Check ([bool](WaitJs '!!document.querySelector(".gm-hero") && /Ready to play/.test(document.querySelector(".gm-hero").innerText)')) 'game: status card'
-    Check ((Js 'document.querySelectorAll("#g-folders .folder-btn").length') -eq 11 -and [bool](Js '!!document.querySelector("#g-launch [data-setsel=launchMode]") && !!document.querySelector("#g-backups [data-setting=autoRestore]")')) 'game: folders, launch options, backups'
+    Check ([bool](Js '!!document.querySelector("#g-launch [data-setsel=launchMode]") && !!document.querySelector("#g-backups [data-setting=autoRestore]") && !!document.querySelector("#g-patch [data-setting=patchAuto]")')) 'game: patch, launch options, backups'
+    Check ([bool](WaitJs '/Mods checked against/.test(document.getElementById("g-patch").innerText) && !document.querySelector("#g-patch .spin")' 20000)) 'game: the patch card after the compatibility check'
+    Check ([bool](WaitJs '!document.querySelector("#g-overlays .spin") && !!document.querySelector("#g-overlays [data-act=overlays-check]")' 20000)) 'game: programs that hook the game'
+    [void](Click '[data-act=folders-menu]'); [void](WaitJs '!document.getElementById("menu").hidden')
+    Check ((Js 'document.querySelectorAll("#menu [data-act=open-loc]").length') -eq 11 -and -not [bool](Js '!!document.getElementById("g-folders")')) 'game: folders in a menu, no folder card'
+    [void](Js 'document.body.click()')
     Check ([bool](Js '/Last launch/.test(document.querySelector(".gm-foot").innerText)')) 'game: last launch links to the report'
     Shot 'ui-game.jpg'
+    # patch day: a banner on the other pages until Done
+    [void](Api '/api/settings' @{ patchPrev = '2.3'; patchAt = (Get-Date).ToString('s') })
+    [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/library' })
+    Check ([bool](WaitJs '/Cyberpunk updated to/.test(document.getElementById("banner").innerText)')) 'patch day: banner on the Library'
+    [void](Click '#banner [data-act=go][data-page=game]')
+    Check ([bool](WaitJs 'location.hash.startsWith("#/game") && !/Cyberpunk updated to/.test(document.getElementById("banner").innerText) && /updated from 2.3/.test(document.getElementById("g-patch").innerText)')) 'patch day: See which opens the Game page, which explains it'
+    [void](Click '#g-patch [data-act=patch-done]')
+    Check ([bool](WaitJs '!/updated from/.test(document.getElementById("g-patch").innerText)')) 'patch day: Done hides it'
+    Check (-not (Api '/api/state').settings.patchPrev) 'patch day: Done clears it'
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/library' }); [void](WaitJs 'document.querySelector("[data-act=play-menu]")')
     [void](Click '[data-act=play-menu]'); [void](WaitJs '!document.getElementById("menu").hidden')
     [void](Click '#menu [data-act=game-at][data-k=launch]')
@@ -77,7 +91,7 @@ try {
 
     # Settings: 7 sections, backgrounds (White, Custom), disk space and cleanup
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/settings' })
-    Check ([bool](WaitJs 'document.querySelectorAll(".sx").length === 8 && !!document.querySelector(".sx-note [data-page=game]")')) 'settings: 8 sections and a pointer to the Game page'
+    Check ([bool](WaitJs 'document.querySelectorAll(".sx").length === 7 && !!document.querySelector(".sx-note [data-page=game]")')) 'settings: 7 sections and a pointer to the Game page'
     [void](Click '[data-act="sx"][data-k="look"]'); [void](WaitJs 'document.querySelectorAll("[data-bg-opt]").length === 6')
     Check ((Js 'document.querySelectorAll("[data-bg-opt]").length') -eq 6) 'appearance: 6 backgrounds'
     [void](Js '(() => { const i = document.querySelector("input[name=bg][value=white]"); i.checked = true; i.dispatchEvent(new Event("change", { bubbles: true })); })()'); Start-Sleep -Milliseconds 900

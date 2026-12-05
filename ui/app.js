@@ -94,6 +94,7 @@
     file: '<path d="M6 3.5h8l4 4v13H6z"/><path d="M14 3.5v4h4"/>',
     box: '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>',
     code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/>',
+    copy: '<rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5.5a2 2 0 0 0-2-2h-8a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h3"/>',
     plug: '<path d="M9 3v5M15 3v5M6.5 8h11v3a5.5 5.5 0 0 1-11 0z"/><path d="M12 16.5V21"/>',
     db: '<ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6"/><path d="M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/>',
     key: '<rect x="2.5" y="6.5" width="19" height="11" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7.5 14h9"/>',
@@ -153,6 +154,7 @@
     prefsBody = JSON.stringify({
       page: S.page, paneW: prefs.paneW || undefined, reqMissingOnly: prefs.reqMissingOnly || undefined, sideMin: prefs.sideMin || undefined, explain: prefs.explain === true ? true : undefined, flowHelp: prefs.flowHelp || undefined, packView: prefs.packView || undefined,
       compatGroup: prefs.compatGroup || undefined, authorSort: prefs.authorSort || undefined, authorGroup: prefs.authorGroup || undefined, follow: prefs.follow && prefs.follow.length ? prefs.follow : undefined,
+      patchOff: prefs.patchOff && prefs.patchOff.names && prefs.patchOff.names.length ? prefs.patchOff : undefined,
       b: pick(S.b, ['sort', 'cat', 'tag', 'compat', 'hideTr', 'hideAdult', 'hideCheats', 'hideCosmetic', 'hideMine', 'view']), c: pick(S.c, ['sort', 'cat', 'size', 'only', 'adult']),
       lib: pick(S.lib, ['sort', 'kind', 'src', 'view', 'group']), dl: pick(S.dl, ['arch', 'sort', 'jobs', 'group']),
       theme: prefs.theme && prefs.theme !== 'yellow' ? prefs.theme : undefined, custom: prefs.custom || undefined, themeVars: prefs.themeVars || undefined,
@@ -302,13 +304,13 @@
     return {
       '--bg': bg, '--side': n(1.5, 40), '--surface': n(4, 38), '--raised': n(7, 36), '--hover': n(10.5, 34), '--line': n(10.4, 34), '--line2': n(16, 30), '--line3': n(22, 28),
       '--bg-rgb': hexRgb(bg).join(', '), '--btn-top': n(9, 34), '--btn-bot': n(6.4, 36), '--img-bg': n(-0.5, 40), '--scroll': n(14.8, 30), '--scroll-hover': n(20.5, 28),
-      '--text': hslHex(hu, Math.min(s, 8), 92.5), '--text2': hslHex(hu, Math.min(s, 10), 68.5), '--text3': hslHex(hu, Math.min(s, 10), 49),
+      '--text': hslHex(hu, Math.min(s, 8), 93.5), '--text2': hslHex(hu, Math.min(s, 10), 74), '--text3': hslHex(hu, Math.min(s, 10), 56),
     };
   }
   // light mode: dark text, darker status colors so they stay readable on white (CSS [data-bg="white"] handles the rest)
   const WHITE = {
     '--bg': '#eef0f3', '--side': '#e7eaee', '--surface': '#ffffff', '--raised': '#f7f8fa', '--hover': '#eceff3', '--line': '#e1e5ea', '--line2': '#d0d6dd', '--line3': '#b7bfc9',
-    '--text': '#15191f', '--text2': '#47505c', '--text3': '#646d79', '--bg-rgb': '238, 240, 243', '--btn-top': '#ffffff', '--btn-bot': '#f2f4f7', '--img-bg': '#e2e6eb', '--scroll': '#c3cad3', '--scroll-hover': '#a9b2bd',
+    '--text': '#121519', '--text2': '#3e4651', '--text3': '#59626d', '--bg-rgb': '238, 240, 243', '--btn-top': '#ffffff', '--btn-bot': '#f2f4f7', '--img-bg': '#e2e6eb', '--scroll': '#c3cad3', '--scroll-hover': '#a9b2bd',
     '--ok': '#167a4d', '--warn': '#9a5d00', '--bad': '#c4352d', '--info': '#0a6f94',
     '--card-bg': 'var(--surface)', '--card-shadow': '0 1px 2px rgba(16, 24, 40, .06), 0 8px 24px -18px rgba(16, 24, 40, .25)',
   };
@@ -482,25 +484,46 @@
   // installed after the last launch started: not tested in game yet
   function isNewSinceLaunch(m) { const l = launchSt(), s = l && toDate(l.start), i = toDate(m.installed); return !!(s && i && m.on !== false && i > s); }
 
+  // Nexus BBCode: the text is escaped first, so only these tags become markup. Colors keep their hue blended with
+  // the text color (readable on every theme); sizes are capped
+  const BB_SIZE = { 1: 's1', 2: 's2', 4: 's4', 5: 's5', 6: 's6', 7: 's6' };
   function bbToHtml(src) {
-    let s = h(decode(String(src || '').replace(/<br\s*\/?>/gi, '\n')));
+    let s = h(decode(String(src || '').replace(/<br\s*\/?>/gi, '\n').replace(/\r\n?/g, '\n').replace(/\u0001/g, '')));
     const okUrl = u => /^https?:\/\//i.test(u);
     const clean = u => String(u).trim().replace(/^(&quot;|&#39;)|(&quot;|&#39;)$/g, '');
+    const trimNl = x => x.replace(/^\n+|\n+$/g, '');
+    // [code] is set aside first: its text stays as written (no tags, no added line breaks); on its own line it is a block with a Copy button
+    const codes = [];
+    s = s.replace(/(^|\n)?\[code\]([\s\S]*?)\[\/code\](\n|$)?/gi, (m, a, c, b) => {
+      c = c.replace(/^\n+|\s+$/g, '');
+      const block = c.includes('\n') || (a !== undefined && b !== undefined);
+      codes.push(block ? `<div class="bb-code"><pre>${c}</pre><button class="icon-btn bb-copy" data-act="bb-copy" title="Copy" aria-label="Copy">${ic('copy')}</button></div>` : `<code class="bb-ic">${c}</code>`);
+      return (block ? '' : a || '') + `\u0001${codes.length - 1}\u0001` + (block ? '' : b || '');
+    });
+    // innermost first, so nested tags of the same kind pair up
+    const inner = (tag, fn) => {
+      const re = new RegExp(`\\[${tag}(=[^\\]]*)?\\]((?:(?!\\[${tag}[=\\]])[\\s\\S])*?)\\[\\/${tag}\\]`, 'gi');
+      for (let i = 0; i < 8; i++) { const t = s.replace(re, (m, v, x) => fn(v ? clean(v.slice(1)) : '', x)); if (t === s) break; s = t; }
+    };
+    inner('color', (v, x) => /^(#[0-9a-f]{3}|#[0-9a-f]{6}|[a-z]{3,20})$/i.test(v) ? `<span class="bb-c" style="--c:${v}">${x}</span>` : x);
+    inner('size', (v, x) => BB_SIZE[parseInt(v, 10)] ? `<span class="bb-s ${BB_SIZE[parseInt(v, 10)]}">${x}</span>` : x);
+    inner('quote', (v, x) => `<blockquote>${v ? `<div class="bb-qn">${v}</div>` : ''}${trimNl(x)}</blockquote>`);
+    inner('spoiler', (v, x) => `<details><summary>${v || 'Spoiler'}</summary>${trimNl(x)}</details>`);
+    inner('list', (v, x) => { const li = x.split(/\[\*\]/).map(y => y.trim()).filter(Boolean).map(y => `<li>${y}</li>`).join(''); return /^(1|a|i)$/i.test(v) ? `<ol>${li}</ol>` : `<ul>${li}</ul>`; });
     for (let i = 0; i < 4; i++) {
       s = s.replace(/\[b\]([\s\S]*?)\[\/b\]/gi, '<b>$1</b>').replace(/\[i\]([\s\S]*?)\[\/i\]/gi, '<i>$1</i>').replace(/\[u\]([\s\S]*?)\[\/u\]/gi, '<u>$1</u>')
-        .replace(/\[s\]([\s\S]*?)\[\/s\]/gi, '<s>$1</s>').replace(/\[center\]([\s\S]*?)\[\/center\]/gi, '<div class="bb-center">$1</div>')
-        .replace(/\[quote(?:=[^\]]*)?\]([\s\S]*?)\[\/quote\]/gi, '<blockquote>$1</blockquote>')
-        .replace(/\[spoiler(?:=[^\]]*)?\]([\s\S]*?)\[\/spoiler\]/gi, '<details><summary>Spoiler</summary>$1</details>')
+        .replace(/\[s\]([\s\S]*?)\[\/s\]/gi, '<s>$1</s>').replace(/\[center\]([\s\S]*?)\[\/center\]/gi, '<div class="bb-center">$1</div>').replace(/\[right\]([\s\S]*?)\[\/right\]/gi, '<div class="bb-right">$1</div>')
         .replace(/\[heading\]([\s\S]*?)\[\/heading\]/gi, '<h4>$1</h4>');
     }
     s = s.replace(/\[url=([^\]]+)\]([\s\S]*?)\[\/url\]/gi, (m, u, t) => { u = clean(u); return okUrl(u) ? `<a href="${u}" target="_blank" rel="noopener noreferrer">${t}</a>` : t; })
       .replace(/\[url\]([\s\S]*?)\[\/url\]/gi, (m, u) => { u = clean(u); return okUrl(u) ? `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>` : u; })
       .replace(/\[img(?:=[^\]]*)?\]([\s\S]*?)\[\/img\]/gi, (m, u) => { u = clean(u); return !okUrl(u) ? '' : perf().descPics ? `<img class="bbimg" ${IMG.attr(unh(u))} data-u="${u}" data-act="bb-img" referrerpolicy="no-referrer" alt="">` : `<button class="link-btn bb-pic" data-act="bb-img" data-u="${u}">Show picture</button>`; })
-      .replace(/\[youtube\]([\w-]{6,20})\[\/youtube\]/gi, (m, id) => `<a href="https://www.youtube.com/watch?v=${id}" target="_blank" rel="noopener noreferrer">YouTube video</a>`)
-      .replace(/\[line\]/gi, '<hr>')
-      .replace(/\[list(?:=[^\]]*)?\]([\s\S]*?)\[\/list\]/gi, (m, b) => '<ul>' + b.split(/\[\*\]/).map(x => x.trim()).filter(Boolean).map(x => `<li>${x}</li>`).join('') + '</ul>')
-      .replace(/\[\/?(size|color|font|style|left|right|justify|align|b|i|u|s|center|quote|spoiler|heading|url|img|list|\*)(=[^\]]*)?\]/gi, '');
-    return s.replace(/\n{3,}/g, '\n\n').replace(/\n/g, '<br>');
+      .replace(/\[youtube\]\s*(?:https?:\/\/[^\s\[\]]*?(?:v=|youtu\.be\/|embed\/|shorts\/))?([\w-]{6,20})[^\[\]]*\[\/youtube\]/gi, (m, id) => `<a href="https://www.youtube.com/watch?v=${id}" target="_blank" rel="noopener noreferrer">YouTube video</a>`)
+      .replace(/\[(line|hr)\]/gi, '<hr>')
+      .replace(/\[\/?(size|color|font|style|left|right|justify|align|b|i|u|s|center|quote|spoiler|heading|url|img|list|\*|code|youtube|sup|sub|email)(=[^\]]*)?\]/gi, '');
+    // a block starts and ends its own line: one line break around it is dropped
+    s = s.replace(/\n?(<(?:ul|ol|blockquote|details|h4|div)[ >]|<hr>)/g, '$1').replace(/(<\/(?:ul|ol|blockquote|details|h4|div)>|<hr>)\n?/g, '$1');
+    return s.replace(/\n{3,}/g, '\n\n').replace(/\n/g, '<br>').replace(/\u0001(\d+)\u0001/g, (m, i) => codes[+i] || '');
   }
 
   // ---------- server ----------
@@ -611,6 +634,8 @@
       if (bs.phase === 'done') bn.push(`<div class="banner info">${ic('bug')}<span><b>Troubleshooting finished.</b> ${bs.outcome === 'found' ? `The problem points to ${h(bs.culprit)}.` : 'See the result on the Reports page.'}</span><button class="btn sm" data-act="go" data-page="reports">Open</button></div>`);
       else bn.push(`<div class="banner info">${ic('bug')}<span><b>Troubleshooting, round ${+bs.round}:</b> ${plural((bs.suspects || []).length, 'mod')} still suspected. Launch the game, then tell cpmods whether the problem happened.</span><button class="btn sm primary" data-act="go" data-page="reports">Answer</button></div>`);
     }
+    const pd = patchDay();
+    if (pd && S.page !== 'game') bn.push(`<div class="banner">${ic('alert')}<span><b>Cyberpunk updated to ${h(pd.to)}.</b> Mods with code may need an update before they work again.</span><button class="btn sm" data-act="go" data-page="game">See which</button><button class="btn sm ghost" data-act="patch-done" title="Hides this notice">Done</button></div>`);
     if (g && g.missing) bn.push(`<div class="banner bad">Cyberpunk 2077 is not in ${h(st.paths.game)} any more. If you moved it, run Install.cmd again so cpmods finds it.</div>`);
     if (g && g.updatePending) bn.push(`<div class="banner">Steam has a Cyberpunk update pending. Downloads wait and installs are blocked until the game is updated.</div>`);
     if (g && g.running) bn.push('<div class="banner">The game is running. Installs and removals wait until you close it.</div>');
@@ -780,7 +805,7 @@
     if (page === S.page && !S.pane) { $('#page').scrollTo({ top: 0, behavior: 'smooth' }); return; }
     saveScroll();
     S.page = page; S.pane = null; savePrefs();
-    renderNav(); renderPage(); renderPane(); markSelection();
+    renderNav(); renderBanner(); renderPage(); renderPane(); markSelection();
     $('#page').scrollTop = 0;
     setEntry(true);
   }
@@ -1189,6 +1214,7 @@
     if (S.page === 'compat') renderPage();
     renderNav();
     if (S.pane && (S.pane.kind === 'mod' || S.pane.kind === 'files')) renderPane();
+    if (S.page === 'game') renderPatchCard();
   }
   async function ensureLibFiles() {
     if (S.lib.filesLoading || (S.lib.files && S.lib.filesSig === S.sig)) return;
@@ -1583,10 +1609,99 @@
     const why = top ? `suspect: ${top.mod}` : c.acr && c.acr.verdict && !/^unknown/i.test(c.acr.verdict) ? c.acr.verdict : c.module && !/^cyberpunk2077\.exe$/i.test(c.module) ? c.module : '';
     return `<div class="li click${selKey() === 'crash:' + c.id ? ' selected' : ''}" data-act="open-crash" data-id="${h(c.id)}" data-sel="crash:${h(c.id)}" tabindex="0"><span class="st-ic ${k[1]}">${ic(c.kind === 'hang' ? 'clock' : 'alert')}</span><div class="li-main"><div class="li-title"><span class="t">${h(k[0])}</span><span class="dim small">${h(fmtWhen(c.time))}</span>${c.same ? `<span class="pill warn" title="Same crash spot as other reports">same spot &times;${c.same + 1}</span>` : ''}</div><div class="li-sub"><span>${h(c.when)}${c.uptime != null ? ` after ${h(fmtDur(c.uptime))}` : ''}</span>${why ? `<span>${h(why)}</span>` : ''}</div></div><span class="li-go">${ic('fwd')}</span></div>`;
   }
+  // ---------- crash blame: crashes per hour played with each mod on and off, over the launches cpmods recorded ----------
+  async function loadBlame() {
+    S.blame = Object.assign(S.blame || {}, { loading: true, key: S.launch.at });
+    try { S.blame.data = await api('/api/blame'); S.blame.err = null; } catch (e) { S.blame.err = e.message; }
+    S.blame.loading = false;
+    setHtml($('#rep-blame'), blameHtml());
+  }
+  // chance that at least k of n crashes land in a share p of the play time by luck
+  function binomTail(n, k, p) {
+    if (k <= 0) return 1;
+    if (p <= 0) return 0;
+    if (p >= 1) return 1;
+    let t = Math.pow(1 - p, n), sum = 0;
+    for (let i = 0; i <= n; i++) { if (i >= k) sum += t; t *= (n - i) / (i + 1) * p / (1 - p); }
+    return Math.min(1, sum);
+  }
+  function blameStats(d, kind) {
+    const sets = (d.sets || []).map(s => new Set(arr(s))), ses = d.sessions || [], now = Date.now();
+    const crashes = (d.crashes || []).filter(c => kind === 'all' || c.kind === kind).map(c => Object.assign({ t: +toDate(c.time) }, c)).filter(c => c.t);
+    // a launch lasts until it closed, the next launch or 12 h; its crash report can come up to 2 min after it closed
+    const runs = ses.map((x, i) => {
+      const a = +toDate(x.at), nx = ses[i + 1] ? +toDate(ses[i + 1].at) || now : now;
+      let b = Math.min(x.end ? +toDate(x.end) : nx, nx, a + 12 * 36e5);
+      const cr = crashes.filter(c => c.t >= a && c.t <= Math.min(b + 12e4, nx));
+      if (cr.length && !x.end) b = Math.min(b, Math.max(...cr.map(c => c.t)) + 6e4);
+      return { a, h: Math.max(0, b - a) / 36e5, on: sets[x.set] || new Set(), vanilla: !!x.vanilla, cr };
+    }).filter(r => r.a && r.h > 0);
+    const H = runs.reduce((s, r) => s + r.h, 0), C = runs.reduce((s, r) => s + r.cr.length, 0);
+    // mods on in exactly the same launches cannot be told apart: one group
+    const groups = new Map();
+    runs.forEach(r => r.on.forEach(n => {
+      const sig = runs.map(x => x.on.has(n) ? 1 : 0).join('');
+      if (!groups.has(sig)) groups.set(sig, []);
+      if (!groups.get(sig).includes(n)) groups.get(sig).push(n);
+    }));
+    const cmp = [];
+    for (const [sig, mods] of groups) {
+      let hOn = 0, cOn = 0;
+      runs.forEach((r, i) => { if (sig[i] === '1') { hOn += r.h; cOn += r.cr.length; } });
+      const hOff = H - hOn, cOff = C - cOn;
+      // always on (or barely on or off): nothing to compare
+      if (hOff < 0.5 || hOn < 0.5) continue;
+      cmp.push({ mods: mods.sort((x, y) => x.localeCompare(y)), hOn, cOn, hOff, cOff, p: binomTail(C, cOn, hOn / H), ratio: cOff ? (cOn / hOn) / (cOff / hOff) : Infinity });
+    }
+    const named = {};
+    runs.forEach(r => r.cr.forEach(c => arr(c.strong).forEach(m => { named[m] = (named[m] || 0) + 1; })));
+    return { runs: runs.length, H, C, first: runs.length ? runs[0].a : null, vanilla: runs.filter(r => r.vanilla && r.cr.length), named,
+      varied: cmp.reduce((s, g) => s + g.mods.length, 0), sus: cmp.filter(g => g.cOn >= 2 && g.p <= 0.1 && g.ratio >= 2).sort((x, y) => x.p - y.p).slice(0, 5) };
+  }
+  const fmtHours = x => x < 1 ? `${Math.max(1, Math.round(x * 60))} min` : `${x < 10 ? Math.round(x * 10) / 10 : Math.round(x)} h`;
+  const timesIn = (c, x) => `${c === 0 ? 'no crash' : c === 1 ? 'once' : c + ' times'} in ${fmtHours(x)}`;
+  function blameHtml() {
+    const B = S.blame;
+    if (!B || (B.loading && !B.data)) return '<div class="card-body"><span class="spin"></span> Comparing launches</div>';
+    if (B.err) return `<div class="card-body"><div class="err">${h(B.err)}</div></div>`;
+    const d = B.data, f = B.f || 'all', st = blameStats(d, f), bs = S.st.bisect, hist = arr(d.bisects);
+    const kn = f === 'all' ? '' : ` (${h((CRASH_KIND[f] || CRASH_KIND.unknown)[0])} only)`;
+    const head = `<div class="card-head"><h3>${ic('bug')} Which mods the crashes follow${kn}</h3><span class="dim small">${st.runs ? `${plural(st.runs, 'launch', 'launches')} since ${h(fmtDate(new Date(st.first)))}, ${fmtHours(st.H)} played` : ''}</span></div>`;
+    if (!st.runs) return head + '<div class="card-body"><p class="gm-note">cpmods now writes down which mods are on at each launch. After a few launches with crashes it compares the launches that crashed with the ones that did not, and names the mods the crashes follow.</p></div>';
+    if (!st.C) return head + `<div class="card-body"><p class="gm-ok">${ic('check')}No crash${kn} in the launches recorded so far.</p></div>`;
+    let html = '';
+    if (st.vanilla.length) html += callout('warn', `<b>The game crashed without mods too</b> (${st.vanilla.map(r => h(fmtWhen(new Date(r.a)))).join(', ')}). These crashes are probably not caused by a mod: verify the game files, and rule out overclocks and overlays (Game page).`);
+    const why = g => {
+      const n = g.mods.map(m => st.named[m] || 0).reduce((a, b) => a + b, 0), lines = [];
+      if (n) lines.push(`Named in ${plural(n, 'crash report')}.`);
+      for (const x of hist) {
+        const inScope = arr(x.scope).some(m => g.mods.includes(m)), when = h(fmtDate(x.started));
+        if (x.outcome === 'found' && g.mods.includes(x.culprit)) lines.push(`Troubleshooting on ${when} pointed to it too.`);
+        else if (inScope && x.outcome === 'found') lines.push(`Troubleshooting on ${when} blamed ${h(x.culprit)} instead.`);
+        else if (inScope && x.outcome === 'notInScope') lines.push(`Troubleshooting on ${when}: the problem happened with it off.`);
+      }
+      return lines.join(' ');
+    };
+    if (st.sus.length) {
+      html += `<p class="gm-note">Crashes${kn} happened more often with ${st.sus.length === 1 && st.sus[0].mods.length === 1 ? 'this mod' : 'these mods'} on than off. Your other mods show no link.</p>` + st.sus.map(g => {
+        const one = g.mods.length === 1, luck = g.p < 0.01 ? 'under 1%' : Math.round(g.p * 100) + '%', w = why(g);
+        return `<div class="suspect"><div class="suspect-head"><b>${one ? h(g.mods[0]) : `${plural(g.mods.length, 'mod')} always on together`}</b><span>Crashed ${timesIn(g.cOn, g.hOn)} with ${one ? 'it' : 'them'} on, ${timesIn(g.cOff, g.hOff)} with ${one ? 'it' : 'them'} off. Chance this is luck: ${luck}.</span>${w ? `<span class="dim small">${w}</span>` : ''}</div>
+          ${one ? `<div class="issue-acts">${modActs(g.mods[0], false)}</div>` : `<div class="mchips">${g.mods.map(m => `<button class="mchip sm" data-act="lib-open" data-name="${h(m)}">${h(m)}</button>`).join('')}</div>`}</div>`;
+      }).join('');
+      if (!(bs && bs.active)) html += `<div class="toolbar gm-acts-row"><span class="dim small">Troubleshooting confirms it in a few launches.</span><span class="spacer"></span><button class="btn sm" data-act="blame-bisect" data-names="${h(JSON.stringify(st.sus.flatMap(g => g.mods)))}">${ic('bug')}Test ${st.sus.length === 1 && st.sus[0].mods.length === 1 ? 'it' : 'them'} with troubleshooting</button></div>`;
+    }
+    else if (st.C < 3 || !st.varied) html += `<p class="gm-note">${st.varied ? `Too few crashes to compare yet (${plural(st.C, 'crash', 'crashes')} in ${plural(st.runs, 'launch', 'launches')}).` : `Your mods were the same at every launch recorded (${plural(st.C, 'crash', 'crashes')}), so there is nothing to compare yet.`} The more launches with different mods on, the clearer it gets; troubleshooting gets there faster.</p>`;
+    else html += `<p class="gm-ok">${ic('check')}No mod stands out: crashes came about as often whatever was on or off (${plural(st.varied, 'mod')} changed between launches).</p>`;
+    const named = Object.entries(st.named).filter(([m, n]) => n >= 2 && !st.sus.some(g => g.mods.includes(m))).sort((a, b) => b[1] - a[1]);
+    if (named.length) html += `<p class="dim small" style="margin:12px 0 0">Named in several crash reports:</p><div class="mchips">${named.slice(0, 8).map(([m, n]) => `<button class="mchip sm" data-act="lib-open" data-name="${h(m)}">${h(m)}<span>&times;${n}</span></button>`).join('')}</div>`;
+    return head + `<div class="card-body">${html}</div>`;
+  }
   function crashesCard(d) {
     const all = d.crashes || [], bs = S.st.bisect, by = {};
     all.forEach(c => { by[c.kind] = (by[c.kind] || 0) + 1; });
     const kinds = Object.keys(by).sort((a, b) => by[b] - by[a]), f = by[S.rep.crashKind] ? S.rep.crashKind : 'all';
+    if (!S.blame || (!S.blame.loading && S.blame.key !== S.launch.at)) loadBlame();
+    S.blame.f = f;
     const list = f === 'all' ? all : all.filter(c => c.kind === f), grouped = S.rep.crashGroup === 'kind' && f === 'all';
     const trouble = bs && bs.active ? '' : `<div class="trouble-row">${ic('bug')}<span><b>Crashing every time?</b> cpmods can find the mod behind it: it switches suspects off, you launch and answer, and each answer halves the list (30 mods take about 6 launches).</span><button class="btn sm" data-act="bisect-open">Find the problem mod</button></div>`;
     const acrTip = d.acr ? '' : `<div class="trouble-row">${ic('info')}<span><b>Get clearer crash reports.</b> Advanced Crash Reporter (a mod) names the likely culprit of each crash and what to try; cpmods shows it here.</span><button class="btn sm" data-act="open-mod" data-id="34403">Get it</button></div>`;
@@ -1599,7 +1714,7 @@
     const body = !list.length ? '<div class="empty" style="padding:24px 16px">No crash reports. The game saves one here when it crashes.</div>'
       : grouped ? kinds.map(kd => `<div class="list-group"><div class="lg-head">${h((CRASH_KIND[kd] || CRASH_KIND.unknown)[0])}<span class="n">${by[kd]}</span></div><div class="list">${all.filter(c => c.kind === kd).map(crashRow).join('')}</div></div>`).join('')
       : `<div class="list">${list.map(crashRow).join('')}</div>`;
-    return `<div class="card"><div class="card-head"><div class="seg">${[['all', 'All', all.length], ...kinds.map(kd => [kd, (CRASH_KIND[kd] || CRASH_KIND.unknown)[0], by[kd]])].map(([v, l, n]) => `<button data-act="crash-kind" data-v="${h(v)}" class="${f === v ? 'on' : ''}">${h(l)} <span class="n">${n}</span></button>`).join('')}</div><span class="spacer"></span>${kinds.length > 1 && f === 'all' ? `<div class="seg">${segBtn('crash-group', S.rep.crashGroup || 'none', 'none', 'List', 'Newest first')}${segBtn('crash-group', S.rep.crashGroup || 'none', 'kind', 'By kind', 'One group per kind of crash')}</div>` : ''}<button class="btn sm ghost" data-act="open-loc" data-loc="crashes">${ic('folder')}Open folder</button></div>${pattern}${trouble}${acrTip}
+    return `<div class="card" id="rep-blame">${blameHtml()}</div><div class="card"><div class="card-head"><div class="seg">${[['all', 'All', all.length], ...kinds.map(kd => [kd, (CRASH_KIND[kd] || CRASH_KIND.unknown)[0], by[kd]])].map(([v, l, n]) => `<button data-act="crash-kind" data-v="${h(v)}" class="${f === v ? 'on' : ''}">${h(l)} <span class="n">${n}</span></button>`).join('')}</div><span class="spacer"></span>${kinds.length > 1 && f === 'all' ? `<div class="seg">${segBtn('crash-group', S.rep.crashGroup || 'none', 'none', 'List', 'Newest first')}${segBtn('crash-group', S.rep.crashGroup || 'none', 'kind', 'By kind', 'One group per kind of crash')}</div>` : ''}<button class="btn sm ghost" data-act="open-loc" data-loc="crashes">${ic('folder')}Open folder</button></div>${pattern}${trouble}${acrTip}
       <div class="card-body flush">${body}</div></div>`;
   }
   function historyCard(d) {
@@ -1610,28 +1725,104 @@
       return `<div class="li slim${x.crash ? ' click' : ''}"${x.crash ? ` data-act="open-crash" data-id="${h(x.crash)}" tabindex="0"` : ''}><span class="dot ${resultDot(x.result)}"></span><span class="t">${h(fmtWhen(x.start))}</span><span class="dim small">${h(fmtDur(x.seconds))} &middot; ${plural(x.plugins || 0, 'plugin')}</span><span class="spacer"></span><span class="stag s-${s[0]}">${h(s[1])}</span></div>`;
     }).join('')}</div>` : '<div class="empty" style="padding:24px 16px">No launches recorded yet.</div>'}</div></div>`;
   }
-  // ---------- game: play, launch options, saves and backups, game folders ----------
+  // ---------- game: play, the game version against your mods, programs that hook the game, launch options, saves and backups ----------
+  const patchName = v => { const m = /^(\d+)\.(\d+?)0*([a-z]?)$/.exec(String(v || '').trim()); return m ? `${m[1]}.${m[2]}${m[3]}` : String(v || '').trim(); };
+  // the game updated in the last 30 days (until "Done")
+  function patchDay() { const s = S.st && S.st.settings, at = s && s.patchPrev && toDate(s.patchAt); return at && Date.now() - at < 30 * 864e5 ? { from: s.patchPrev, to: s.patchLabel, at } : null; }
+  // mods with code not updated since the patch came out, worst first (from the compatibility check); null until it ran
+  function outdatedIssues() {
+    const c = S.lib.compat;
+    return c && !c.error ? (c.issues || []).filter(i => i.kind === 'outdated' && !i.ignored).sort((a, b) => ['high', 'medium', 'low', 'ok'].indexOf(a.risk) - ['high', 'medium', 'low', 'ok'].indexOf(b.risk) || a.title.localeCompare(b.title)) : null;
+  }
+  // the patch mods are checked against follows the game version: found once per new version (Steam's announcement gives the day)
+  function maybeDetectPatch() {
+    const g = S.st && S.st.game, s = S.st && S.st.settings;
+    if (!g || !g.version || !s || s.patchAuto === false || g.running) return;
+    const v = patchName(g.version);
+    if (patchName(s.patchFor) === v || S.patchTried === v) return;
+    S.patchTried = v;
+    api('/api/patch', { op: 'detect' }).then(r => {
+      if (r && r.patchPrev && patchName(r.patchFor) === v) toast(`Cyberpunk updated to ${v}`, 'Mods with code may need an update: see the Game page.', 'warn', 10000);
+      refreshState();
+    }).catch(() => { });
+  }
+  function patchCardHtml() {
+    const st = S.st, g = st.game, s = st.settings, pd = patchDay(), out = outdatedIssues(), gv = patchName(g.version);
+    const src = { steam: 'from Steam\'s announcement', local: 'the day Steam installed it', manual: 'set by you' }[s.patchSource] || '';
+    let html = `<div class="kv gm-kv"><span>Game version</span><b>${g.version ? h(g.version) : 'unknown'}${g.build ? ` <span class="dim small">build ${h(g.build)}</span>` : ''}</b></div>
+      <div class="kv gm-kv"><span>Mods checked against</span><b>Patch ${h(s.patchLabel)}, released ${h(fmtDate(s.patchDate))}${src ? ` <span class="dim small">(${src})</span>` : ''}</b><button class="link-btn" data-act="patch-edit" data-v="1">Change</button></div>`;
+    if (S.patchEdit) html += `<div class="toolbar gm-edit"><input type="text" id="s-label" value="${h(s.patchLabel)}" style="width:96px" aria-label="Patch"><input type="date" id="s-date" value="${h(s.patchDate)}" aria-label="Release date"><button class="btn sm primary" data-act="patch-save">Save</button><button class="btn sm ghost" data-act="patch-detect" title="Reads the game version and finds the day it came out">Find it again</button><button class="btn sm ghost" data-act="patch-edit" data-v="0">Cancel</button></div>`;
+    if (g.version && s.patchAuto === false && gv !== patchName(s.patchLabel)) html += callout('warn', `The game is ${h(gv)} but mods are checked against ${h(s.patchLabel)}. <button class="link-btn" data-act="patch-detect">Use ${h(gv)}</button>`);
+    if (pd) html += callout('warn', `<b>The game updated from ${h(pd.from)} to ${h(pd.to)}</b> (${h(fmtWhen(pd.at))}). Native plugins and some script mods stop working until their authors update them. Until then, turn them off or play without mods.`);
+    if (!out) html += `<p class="dim small gm-note">${S.lib.compat && S.lib.compat.error ? h(S.lib.compat.error) : '<span class="spin"></span> Checking which mods were updated since...'}</p>`;
+    else if (!out.length) html += `<p class="gm-ok">${ic('check')}Every mod with code was updated after ${h(s.patchLabel)} came out.</p>`;
+    else {
+      const high = out.filter(i => i.risk === 'high'), shown = S.patchAll ? out : out.slice(0, 6);
+      html += `<p class="gm-note"><b>${plural(out.length, 'mod')} with code ${out.length === 1 ? 'was' : 'were'} not updated since</b>${high.length ? `: ${high.length} with a native plugin may be broken` : ': scripts, usually still fine'}.</p>
+        <div class="gm-list">${shown.map(i => { const n = arr(i.mods)[0], m = findItem(n); return `<div class="gm-li"><span class="pill ${i.risk === 'high' ? 'bad' : i.risk === 'medium' ? 'warn' : 'muted'}">${i.risk === 'high' ? 'May be broken' : i.risk === 'medium' ? 'Worth a check' : 'Loaded fine'}</span><button class="link-btn" data-act="lib-open" data-name="${h(n)}">${h(n)}</button><span class="dim small">${h(arr(i.why)[0] || '')}</span>${m && m.on && !m.fw ? `<button class="btn sm ghost" data-act="issue-off" data-name="${h(n)}" data-from="compat">Turn off</button>` : m && !m.on ? '<span class="pill muted">Off</span>' : ''}</div>`; }).join('')}</div>
+        ${out.length > shown.length ? `<button class="link-btn" data-act="patch-all">Show all ${out.length}</button>` : ''}`;
+    }
+    const off = (prefs.patchOff && prefs.patchOff.names || []).filter(n => stDis().some(d => d.name === n));
+    if (off.length) html += callout('info', `${plural(off.length, 'mod')} you turned off for ${h(prefs.patchOff.ver)} ${off.length === 1 ? 'is' : 'are'} still off. <button class="link-btn" data-act="patch-on">Turn ${off.length === 1 ? 'it' : 'them'} back on</button>`);
+    const high = (out || []).filter(i => i.risk === 'high' && arr(i.mods).some(n => { const m = findItem(n); return m && m.on && !m.fw; }));
+    html += `<div class="toolbar gm-acts-row">${out && out.length ? '<button class="btn sm" data-act="lib-updates">Check for updates</button>' : ''}${high.length ? `<button class="btn sm" data-act="patch-off">Turn off the ${plural(high.length, 'mod')} that may be broken</button>` : ''}${pd ? '<button class="btn sm ghost" data-act="vanilla-start">Play without mods</button><span class="spacer"></span><button class="btn sm ghost" data-act="patch-done" title="Hides the update notice">Done</button>' : ''}</div>`;
+    return html + srow('Follow the game version', 'When the game updates, cpmods reads its new version and finds the day it came out in Steam\'s announcements.', ssw('patchAuto', s.patchAuto !== false, 'Follow the game version'));
+  }
+  function overlayCardHtml() {
+    const O = S.overlays;
+    if (!O || (O.loading && !O.items)) return '<p class="dim small gm-note"><span class="spin"></span> Looking for overlays and injectors...</p>';
+    if (O.error) return `<div class="err">${h(O.error)}</div>`;
+    const items = O.items || [], where = x => x.where === 'running' ? ['info', 'running now'] : x.where === 'windows' ? ['muted', 'Windows setting'] : ['muted', 'in the game folder'];
+    return (items.length ? `<div class="ov-list">${items.map(x => `<div class="ov-row ${x.level === 'warn' ? 'warn' : 'info'}"><span class="gl-ic">${ic(x.level === 'warn' ? 'alert' : 'info')}</span><div class="ov-main"><div class="ov-title"><b>${h(x.name)}</b><span class="pill ${where(x)[0]}">${where(x)[1]}</span>${x.mod ? `<span class="dim small">from ${h(x.mod)}</span>` : ''}</div><span>${h(x.what)}</span><em>${h(x.fix)}</em>${x.file ? `<code class="ov-file">${h(x.file)}</code>` : ''}</div></div>`).join('')}</div>`
+      : `<p class="gm-ok">${ic('check')}Nothing found: no overlay running now and no injector in the game folder.</p>`)
+      + `<div class="toolbar gm-acts-row"><span class="dim small">${items.length ? 'Usually fine. When the game crashes at launch or has GPU crashes, rule them out one at a time.' : ''}</span><span class="spacer"></span><button class="btn sm ghost" data-act="overlays-check">${ic('refresh')}Check again</button></div>`;
+  }
+  async function loadOverlays() {
+    S.overlays = Object.assign(S.overlays || {}, { loading: true });
+    try { const r = await api('/api/overlays'); S.overlays = { items: arr(r.items), at: Date.now() }; } catch (e) { S.overlays = { error: e.message, at: Date.now() }; }
+    setHtml($('#g-overlays-body'), overlayCardHtml());
+  }
+  function renderPatchCard() { setHtml($('#g-patch-body'), patchCardHtml()); }
+  // turn off the mods with a native plugin that were not updated since the patch; remembered so they can come back on
+  async function patchOff() {
+    const names = [...new Set((outdatedIssues() || []).filter(i => i.risk === 'high').flatMap(i => arr(i.mods)))].filter(n => { const m = findItem(n); return m && m.on && !m.fw; });
+    if (!names.length) return;
+    if (!await ask({ title: `Turn off ${plural(names.length, 'mod')}?`, body: `Their native plugins were not updated since ${h(S.st.settings.patchLabel)} came out:<ul class="ask-list">${names.map(n => `<li>${h(n)}</li>`).join('')}</ul>Their files are set aside, not deleted. When they are updated, turn them back on from the Game page or the Library.`, ok: 'Turn them off' })) return;
+    prefs.patchOff = { ver: S.st.settings.patchLabel, names: [...new Set(((prefs.patchOff && prefs.patchOff.ver === S.st.settings.patchLabel && prefs.patchOff.names) || []).concat(names))] };
+    savePrefs();
+    for (const n of names) await action({ op: 'disable', name: n });
+    toast(`Turning off ${plural(names.length, 'mod')}`, 'Progress shows in the bar at the bottom.', '', 4000);
+  }
+  async function patchOn() {
+    const names = ((prefs.patchOff && prefs.patchOff.names) || []).filter(n => stDis().some(d => d.name === n));
+    for (const n of names) await action({ op: 'enable', name: n });
+    prefs.patchOff = undefined; savePrefs();
+    if (names.length) toast(`Turning ${plural(names.length, 'mod')} back on`, 'Progress shows in the bar at the bottom.', '', 4000);
+  }
   function pageGame(el) {
     const st = S.st, g = st.game, s = st.settings, lt = launchSt(), L = S.launch, left = gameProcs().filter(x => x !== 'Cyberpunk2077');
     const state = g.missing ? ['bad', 'Not found in its folder'] : g.running ? ['run', 'Running'] : left.length ? ['warn', 'Closing'] : g.updatePending ? ['warn', 'Steam has an update pending'] : ['ok', 'Ready to play'];
     const last = lt && lt.start ? `<button class="gm-last" data-act="go" data-page="reports" title="Open the report of that launch"><span class="dot ${resultDot(lt.result)}"></span><span>Last launch ${h(fmtWhen(lt.start))}: ${h(resultWord(lt.result))}</span>${ic('fwd')}</button>` : '<span class="dim small">No launch recorded yet.</span>';
     el.innerHTML = `
       <header class="page-head"><div class="ph-top">
-        <div><h1>Game</h1><p class="sub">Play, launch options, saves and backups, and the game folders.</p></div>
+        <div><h1>Game</h1><p class="sub">Play, check the game version against your mods and what hooks the game, launch options and backups.</p></div>
         <div class="ph-actions">${killBtn(true)}<button class="btn primary" data-act="play"${g.running || g.missing ? ' disabled' : ''}>${ic('play')}${g.running ? 'Running' : 'Play'}</button><button class="btn icon-only" data-act="play-menu" title="Other ways to launch" aria-label="Other ways to launch">${ic('down')}</button></div>
       </div></header>
       <div class="page-body gm">
         <div class="card gm-hero"><div class="gm-top"><span class="gm-ic ${state[0]}">${ic('game')}</span>
           <div class="gm-txt"><b>Cyberpunk 2077${g.version ? ' ' + h(g.version) : ''}</b><span><span class="dot ${state[0] === 'ok' ? 'ok' : state[0]}"></span>${h(state[1])}${g.build ? ` &middot; build ${h(g.build)}` : ''}</span><span class="mono-path">${h(st.paths.game)}</span></div>
-          <div class="gm-acts"><button class="btn sm" data-act="vanilla-start"${g.running || st.vanilla ? ' disabled' : ''} title="Starts the game once with every mod set aside; they come back when it closes">${ic('play')}Play without mods</button><button class="btn sm ghost" data-act="steam" data-what="validate" title="Steam checks the game's own files and repairs damaged ones">${ic('shield')}Verify game files</button><button class="btn sm ghost" data-act="steam" data-what="page">${ic('ext')}Open in Steam</button></div></div>
+          <div class="gm-acts"><button class="btn sm ghost" data-act="steam" data-what="validate" title="Steam checks the game's own files and repairs damaged ones">${ic('shield')}Verify game files</button><button class="btn sm ghost" data-act="steam" data-what="page">${ic('ext')}Open in Steam</button><button class="btn sm" data-act="folders-menu" aria-haspopup="menu" title="Open a game or cpmods folder">${ic('folder')}Folders<span class="btn-chev">${ic('down')}</span></button></div></div>
           <div class="gm-foot">${last}</div></div>
         <div class="gm-grid">
+          <section class="card" id="g-patch"><div class="card-head"><h3>${ic('refresh')} Game version and your mods</h3></div><div class="card-body" id="g-patch-body">${patchCardHtml()}</div></section>
+          <section class="card" id="g-overlays"><div class="card-head"><h3>${ic('eye')} Programs that hook the game</h3></div><div class="card-body" id="g-overlays-body">${overlayCardHtml()}</div></section>
           <section class="card" id="g-launch"><div class="card-head"><h3>${ic('play')} Launch</h3></div><div class="card-body">${launchSettingsHtml(s, L.data && L.data.steam)}</div></section>
           <section class="card" id="g-backups"><div class="card-head"><h3>${ic('history')} Saves and backups</h3></div><div class="card-body">${backupSettingsHtml(s)}</div></section>
         </div>
-        <section class="card" id="g-folders"><div class="card-head"><h3>${ic('folder')} Folders</h3><span class="dim small">Each one opens in your file manager</span></div><div class="card-body"><div class="folder-grid">${FOLDERS.map(([k, l, d]) => `<button class="folder-btn" data-act="open-loc" data-loc="${k}" title="Open ${h(l)}">${ic('folder')}<span><b>${h(l)}</b><em>${h(d)}</em></span></button>`).join('')}</div></div></section>
       </div>`;
     if (!L.data && !L.loading && !L.err) loadLaunch(false);
+    if (!S.lib.compat && !S.lib.compatLoading) ensureCompat(false);
+    if (!S.overlays || (!S.overlays.loading && Date.now() - (S.overlays.at || 0) > 60000)) loadOverlays();
   }
   function backupSettingsHtml(s) {
     return srow('Automatic restore points', 'Before installs, removals and switches (one per batch), and after a launch that closes normally. Going back switches mods off or on and reinstalls older versions from Downloads.', ssw('autoRestore', s.autoRestore !== false, 'Automatic restore points'))
@@ -1823,7 +2014,6 @@
     { k: 'perf', t: 'Performance and disk space', i: 'gauge', kw: 'ram speed images' },
     { k: 'mouse', t: 'Mouse', i: 'mouse', kw: 'dpi' },
     { k: 'nexus', t: 'Nexus account', i: 'key2', kw: 'login nxm' },
-    { k: 'patch', t: 'Patch compatibility', i: 'refresh', kw: 'version update' },
     { k: 'share', t: 'Share with friends', i: 'share', kw: 'export' },
     { k: 'app', t: 'App', i: 'gear', kw: 'update version' },
   ];
@@ -1838,7 +2028,6 @@
       perf: [P.lean ? 'Lighter while playing' : 'Same while playing', `${P.pics} tile pictures`, P.window === 'browser' ? 'browser window' : 'built-in window', S.disk && S.disk.mods ? fmtSize(S.disk.mods.bytes) + ' of mods' : ''],
       mouse: [P.mouse ? `Profile ${P.mouse} while playing` : 'Off'],
       nexus: [st.key ? 'API key set' : 'API key missing', st.handler ? 'download links work' : 'download links not set up'],
-      patch: [`"Updated for ${s.patchLabel}" means updated since ${fmtDate(s.patchDate)}`],
       share: ['App zip, your mod list, your mod settings'],
       app: [st.version ? 'version ' + st.version : '', S.update && S.update.newer ? 'update available' : '', prefs.sideMin ? 'compact sidebar' : '', prefs.explain === true ? 'folders explained' : ''],
     }[k] || [];
@@ -1857,8 +2046,6 @@
     if (k === 'nexus') return srow('API key', st.key ? 'Stored encrypted for your Windows account.' : 'Downloads need it. A free Nexus account is enough.', `<span class="pill ${st.key ? 'ok' : 'warn'}">${st.key ? 'Set' : 'Missing'}</span>`)
       + `<div class="keyrow"><input type="password" id="s-key" autocomplete="off" spellcheck="false" placeholder="${st.key ? 'Paste a new key to replace it' : 'Paste your Personal API Key'}" aria-label="Nexus API key"><button class="btn sm primary" data-act="key-save">Save</button><button class="btn sm ghost" data-act="open-url" data-url="https://next.nexusmods.com/settings/api-keys" title="Opens the Nexus page with your key">${ic('ext')}Get my key</button></div>`
       + srow('Download links', '"Slow download" on Nexus hands the file to cpmods.', st.handler ? '<span class="pill ok">Working</span>' : '<button class="btn sm primary" data-act="sys" data-op="register">Fix</button>');
-    if (k === 'patch') return `<p class="dim small" style="margin:0 0 12px">Mods updated on or after this date count as "Updated for ${h(s.patchLabel)}". When a new game patch comes out, enter its name and release date.</p>
-      <div class="toolbar"><input type="text" id="s-label" value="${h(s.patchLabel)}" style="width:110px" aria-label="Patch"><input type="date" id="s-date" value="${h(s.patchDate)}" aria-label="Release date"><button class="btn primary" data-act="settings-save">Save</button></div>`;
     if (k === 'share') return `<p class="dim small" style="margin:0 0 12px">Creates a zip on your desktop with the app and an Install.cmd. No API key or downloads are included. Mods your friend already has are left alone.</p>
       <label class="check-row"><input type="checkbox" class="check" id="s-share-set"${S.shareSettings ? ' checked' : ''}> Include my mod settings (CET mods, Mod Settings, hotkeys). Your friend restores them in Backups, Mod settings.</label>
       <div class="toolbar" style="margin-top:12px"><button class="btn primary" data-act="package" data-apponly="1">App only</button><button class="btn" data-act="package">App + my mod list</button><button class="btn ghost" data-act="modlist-export">Save mod list file</button></div>`;
@@ -1874,7 +2061,7 @@
     el.innerHTML = `
       <header class="page-head"><div class="ph-top"><div><h1>Settings</h1><p class="sub">Changes save as soon as you make them. Click a section to open it.</p></div>
         <div class="ph-actions"><div class="searchbar sm">${ic('search')}<input type="search" id="set-q" placeholder="Search settings   ( / )" value="${h(S.setQ || '')}" autocomplete="off" spellcheck="false" aria-label="Search settings"></div>${q ? '' : `<button class="btn sm ghost" data-act="sx-all">${all ? 'Collapse all' : 'Expand all'}</button>`}</div></div></header>
-      <div class="page-body"><div class="sx-list"><div class="sx-note">${ic('game')}<span>Launch options, saves and backups, and the game folders are on the <button class="link-btn" data-act="go" data-page="game">Game page</button>.</span></div>${SECTIONS.map(x => {
+      <div class="page-body"><div class="sx-list"><div class="sx-note">${ic('game')}<span>The game patch your mods are checked against, launch options, saves and backups and the game folders are on the <button class="link-btn" data-act="go" data-page="game">Game page</button>.</span></div>${SECTIONS.map(x => {
       const on = open.has(x.k);
       return `<section class="sx${on ? ' open' : ''}" id="sx-${x.k}"><button class="sx-head" data-act="sx" data-k="${x.k}" aria-expanded="${on}" aria-controls="sxb-${x.k}"><span class="sx-ic">${ic(x.i)}</span><span class="sx-t"><b>${h(x.t)}</b><span>${h(sectionSummary(x.k))}</span></span><span class="sx-chev">${ic('down')}</span></button>
         <div class="sx-body" id="sxb-${x.k}"${on ? '' : ' hidden'}>${on ? sectionBody(x.k) : ''}</div></section>`;
@@ -2200,6 +2387,71 @@
     }
     return rows.length ? `<div class="glance">${rows.join('')}</div>` : '';
   }
+  // ---------- get a mod with its missing requirements ----------
+  // optional when the author's note says so, unless it also says required
+  const reqOptional = notes => { const t = stripBB(notes || '').toLowerCase(); return !!t && /optional|recommend|only (if|for|when)|if you (want|use|have|play)|compatib|patch for|suggest|not (strictly )?(required|needed|necessary)/.test(t) && !/\b(required|needed|necessary|must|mandatory)\b/.test(t.replace(/not (strictly )?(required|needed|necessary)/g, '')); };
+  const reqNodes = m => (m.modRequirements && m.modRequirements.nexusRequirements && m.modRequirements.nexusRequirements.nodes) || [];
+  // requirements of requirements too (3 levels); installed ones already have theirs
+  async function resolveReqs(rootId) {
+    const seen = new Set([+rootId]), out = [], ext = [];
+    let level = [{ id: +rootId, opt: false }];
+    for (let depth = 0; depth < 3 && level.length; depth++) {
+      const d = await gql(`{ legacyModsByDomain(ids: [${level.map(x => `{gameDomain: "${GAME}", modId: ${x.id}}`).join(', ')}]) { nodes { modId name ${REQ_FIELDS} } } }`);
+      const next = [];
+      for (const m of (d.legacyModsByDomain && d.legacyModsByDomain.nodes) || []) {
+        const parent = level.find(x => x.id === +m.modId);
+        for (const r of reqNodes(m)) {
+          const id = +r.modId, opt = reqOptional(r.notes) || !!(parent && parent.opt);
+          if (r.externalRequirement || !id) { if (!opt) ext.push({ name: decode(r.modName || 'External requirement'), for: decode(m.name) }); continue; }
+          if (seen.has(id)) { const o = out.find(x => x.id === id); if (o && !opt) o.opt = false; continue; }
+          seen.add(id);
+          const st = modStatus(id), dis = stDis().find(x => +x.modId === id);
+          out.push({ id, name: decode(r.modName || 'Mod ' + id), notes: stripBB(r.notes || ''), opt, for: decode(m.name), depth, st, fw: !!FW[id], dis: dis && dis.name });
+          if (st !== 'inst' && !FW[id]) next.push({ id, opt });
+        }
+      }
+      level = next;
+    }
+    // one main file: queued; several: the user picks
+    const need = out.filter(x => x.st !== 'inst' && x.st !== 'q' && !x.fw && !x.dis);
+    const fd = need.length ? await gql(`{ ${need.map(x => `f${x.id}: modFiles(modId: ${x.id}, gameId: 3333) { fileId name version category date }`).join(' ')} }`) : {};
+    for (const x of need) {
+      const files = fd['f' + x.id] || [], mains = files.filter(f => f.category === 'MAIN').sort((a, b) => b.date - a.date);
+      if (mains.length === 1) { x.file = mains[0]; x.qname = queueName({ name: x.name }, mains[0], files); }
+      else x.manual = mains.length ? `${mains.length} versions` : 'no main file';
+    }
+    return { reqs: out, ext };
+  }
+  // missing requirements in words: the optional ones apart
+  function reqLine(reqs) {
+    const miss = reqs.filter(r => !r.externalRequirement && +r.modId && modStatus(r.modId) !== 'inst'), opt = miss.filter(r => reqOptional(r.notes)).length, req = miss.length - opt;
+    return req ? `Needs ${plural(req, 'other mod')} first${opt ? ` (and ${opt} optional)` : ''}: see Requirements below.` : `${plural(opt, 'optional requirement')} not installed: see Requirements below.`;
+  }
+  async function getWithReqs(t) {
+    const p = S.pane;
+    if (!p || p.kind !== 'mod' || !p.data) return;
+    const m = p.data.mod, files = p.data.files, file = files.find(f => +f.fileId === +t.dataset.file);
+    if (!file) return;
+    t.disabled = true;
+    let r;
+    try { r = await resolveReqs(m.modId); } catch (e) { toast('Could not read the requirements', e.message, 'bad'); return; } finally { t.disabled = false; }
+    const todo = r.reqs.filter(x => x.st !== 'inst' && x.st !== 'q'), pickable = todo.filter(x => !x.manual).sort((a, b) => a.opt - b.opt || a.depth - b.depth), manual = todo.filter(x => x.manual);
+    const have = r.reqs.filter(x => x.st === 'inst').length, queued = r.reqs.filter(x => x.st === 'q').length;
+    const row = x => `<label class="pick"><input type="checkbox" class="check" data-pick="${x.id}"${x.opt ? '' : ' checked'}><span>${h(x.name)}${x.opt ? ' <span class="pill muted">optional</span>' : ''}${x.notes ? `<em title="${h(x.notes)}">${h(short(x.notes, 140))}</em>` : x.depth ? `<em>needed by ${h(x.for)}</em>` : ''}</span><span class="dim small">${x.fw ? 'framework' : x.dis ? 'turned off: turned back on' : ''}</span></label>`;
+    const body = `<p style="margin-top:0">Ticked mods are downloaded before ${h(decode(m.name))}. Authors mark some requirements as optional or as patches for other mods: those start unticked; their note says when you need them.</p>
+      <div class="pick-list"><label class="pick"><input type="checkbox" class="check" data-pick="self" checked disabled><span>${h(decode(m.name))}<em>this mod</em></span></label>${pickable.map(row).join('')}</div>
+      ${manual.length ? `<p class="dim small">Pick the file yourself (open the mod):</p><div class="mchips">${manual.map(x => `<button class="mchip sm" data-act="open-mod" data-id="${x.id}" data-m="">${h(x.name)}<span>${h(x.manual)}</span></button>`).join('')}</div>` : ''}
+      ${r.ext.length ? `<p class="dim small">Not on Nexus, get ${r.ext.length === 1 ? 'it' : 'them'} yourself: ${r.ext.map(x => h(x.name)).join(', ')}.</p>` : ''}
+      ${have || queued ? `<p class="dim small">${[have && `${plural(have, 'requirement')} already installed`, queued && `${queued} already queued`].filter(Boolean).join(', ')}.</p>` : ''}`;
+    const res = await choose({ title: `Get ${decode(m.name)} with its requirements`, body, options: [{ v: 'go', label: 'Download', kind: 'primary' }] });
+    if (!res) return;
+    const pick = new Set(res.picked), chosen = pickable.filter(x => pick.has(String(x.id)));
+    if (chosen.some(x => x.fw)) await action({ op: 'sync' }, 'Installing frameworks and waiting mods');
+    for (const x of chosen.filter(x => x.dis)) await action({ op: 'enable', name: x.dis });
+    const items = chosen.filter(x => x.file).sort((a, b) => b.depth - a.depth).map(x => ({ modId: x.id, fileId: +x.file.fileId, name: x.qname, why: `Required by ${x.for}` }));
+    items.push({ modId: +m.modId, fileId: +file.fileId, name: queueName(m, file, files), why: 'Added by you' });
+    await queueAdd(items, true);
+  }
   function modPane(p) {
     const m = p.data.mod, files = p.data.files, c = compatOf(m), a = modAction(m, files);
     const reqs = (m.modRequirements && m.modRequirements.nexusRequirements && m.modRequirements.nexusRequirements.nodes) || [];
@@ -2209,7 +2461,7 @@
     let action = '';
     if (a.kind === 'get') action = `<div class="action-row"><div class="action-file"><b>${h(decode(a.file.name))}</b><span>v${h(a.file.version || '?')} &middot; ${fmtSize(a.file.sizeInBytes)} &middot; ${fmtDate(a.file.date)}</span></div>
         <button class="btn lg primary" data-act="get" data-mod="${+m.modId}" data-file="${+a.file.fileId}" data-name="">${ic('dl')}Download</button>
-        <button class="btn lg" data-act="queue-add" data-mod="${+m.modId}" data-file="${+a.file.fileId}" data-name="${h(queueName(m, a.file, files))}" title="Download later; queued pages open one after another">${ic('plus')}Queue</button></div><div class="helper">${how}</div>${missing ? `<div class="helper" style="color:var(--warn)">Needs ${plural(missing, 'other mod')} first: see Requirements below.</div>` : ''}`;
+        <button class="btn lg" data-act="queue-add" data-mod="${+m.modId}" data-file="${+a.file.fileId}" data-name="${h(queueName(m, a.file, files))}" title="Download later; queued pages open one after another">${ic('plus')}Queue</button></div><div class="helper">${how}</div>${missing ? `<div class="helper req-get"><span>${reqLine(reqs)}</span><button class="btn sm" data-act="get-reqs" data-file="${+a.file.fileId}">${ic('dl')}Get it with its requirements</button></div>` : ''}`;
     else if (a.kind === 'installed') action = `<div class="action-row"><div class="action-file"><b>Installed${a.entry.version ? ' v' + h(a.entry.version) : ''}</b><span>${a.upd ? `Version ${h(a.upd.version || '?')} is available (${fmtDate(a.upd.date)}).` : 'This is in your Library.'}</span></div>
         ${a.upd ? `<button class="btn lg primary" data-act="get" data-mod="${+m.modId}" data-file="${+a.upd.fileId}" data-name="${h(a.entry.name)}">${ic('refresh')}Update</button>` : ''}<button class="btn lg" data-act="go-lib">Open in Library</button></div>${a.upd ? `<div class="helper">${how} The old version is replaced.</div>` : ''}`;
     else if (a.kind === 'disabled') action = `<div class="action-row"><div class="action-file"><b>Disabled</b><span>Its files are set aside. Turn it back on any time.</span></div><button class="btn lg primary" data-act="mod-enable" data-name="${h(a.entry.name)}">Enable</button></div>`;
@@ -2866,7 +3118,7 @@
       </section>
       ${strong.length ? `<section class="sect"><div class="sect-head"><h3>Suspects</h3><span class="n">${strong.length}</span></div>${strong.map(x => susRow(x, strong.length > 1)).join('')}</section>` : ''}
       <section class="sect"><div class="sect-head"><h3>What to try</h3>${a && a.steps && a.steps.length ? '<span class="dim small">from Advanced Crash Reporter</span>' : ''}</div><ol class="steps">${steps.map(s => `<li>${h(s)}</li>`).join('')}</ol>
-        <div class="issue-acts"><button class="btn sm" data-act="bisect-open">${ic('bug')}Find the problem mod</button>${a && a.log ? `<button class="btn sm ghost" data-act="open-log" data-path="${h(a.log)}">${ic('file')}Open the full report</button>` : ''}<button class="btn sm ghost" data-act="copy-crash" data-id="${h(c.id)}" title="A short text to paste in a forum or Discord">${ic('share')}Copy summary</button></div></section>
+        <div class="issue-acts"><button class="btn sm" data-act="bisect-open">${ic('bug')}Find the problem mod</button>${a && a.log ? `<button class="btn sm ghost" data-act="open-log" data-path="${h(a.log)}">${ic('file')}Open the full report</button>` : ''}<button class="btn sm ghost" data-act="copy-crash" data-id="${h(c.id)}" title="A short text to paste in a forum or Discord">${ic('share')}Copy summary</button><button class="btn sm ghost" data-act="crash-bundle" data-id="${h(c.id)}" title="crash-report.md: this crash, your PC, mods, recent changes and the end of each log, to give an AI chat or attach to a forum post. A zip of the full logs comes with it.">${ic('file')}Full report for AI or forums</button></div></section>
       <section class="sect"><div class="sect-head"><h3>Does it come back?</h3></div>
         ${sameSpot.length ? callout('warn', `<b>Same crash spot as ${plural(sameSpot.length, 'other report')}</b> (${sameSpot.slice(0, 5).map(x => h(fmtWhen(x.time))).join(', ')}). It comes back, so it is worth tracking down.`) : ''}
         ${sameKind.length ? `<p class="muted small-p">${plural(sameKind.length, 'other recent report')} ${sameKind.length === 1 ? 'is' : 'are'} the same kind (${h(k[0])})${first ? `, the oldest on ${h(fmtWhen(first))}` : ''}.${ch.length ? ' Mods added or updated in the 2 days before that one:' : ''}</p>${ch.length ? `<div class="mchips">${ch.slice(0, 10).map(m => `<button class="mchip sm" data-act="lib-open" data-name="${h(m.name)}">${h(m.name)}</button>`).join('')}</div>` : ''}` : '<p class="muted small-p">No other recent report is the same kind, so it may have been a one-off.</p>'}
@@ -2935,7 +3187,8 @@
   function openMenu(anchor, items) {
     const m = $('#menu');
     if (menuAnchor === anchor && !m.hidden) { closeMenu(); return; }
-    m.innerHTML = items.map(it => it === '-' ? '<div class="menu-sep"></div>' : `<button class="menu-item${it.danger ? ' danger' : ''}" role="menuitem" data-act="${it.act}" ${Object.entries(it.data || {}).map(([k, v]) => `data-${k}="${h(v)}"`).join(' ')}>${it.icon ? ic(it.icon) : ''}${h(it.label)}</button>`).join('');
+    // an item with sub shows it as a second, smaller line
+    m.innerHTML = items.map(it => it === '-' ? '<div class="menu-sep"></div>' : `<button class="menu-item${it.danger ? ' danger' : ''}${it.sub ? ' two' : ''}" role="menuitem" data-act="${it.act}" ${Object.entries(it.data || {}).map(([k, v]) => `data-${k}="${h(v)}"`).join(' ')}>${it.icon ? ic(it.icon) : ''}${it.sub ? `<span><b>${h(it.label)}</b><em>${h(it.sub)}</em></span>` : h(it.label)}</button>`).join('');
     m.hidden = false; menuAnchor = anchor;
     const r = anchor.getBoundingClientRect(), w = m.offsetWidth, ht = m.offsetHeight;
     m.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w)) + 'px';
@@ -3029,18 +3282,19 @@
     } catch (e) { toast(op === 'play' ? 'Could not start the game' : 'Failed', e.message, 'bad', 12000); }
   }
   const sysQuiet = (body, fail) => api('/api/system', body).catch(e => toast(fail || 'Could not open it', e.message, 'bad', 8000));
+  // ways to launch only: through Steam or directly, without mods, force close
   function playMenuItems() {
-    const g = S.st && S.st.game, items = [];
+    const g = S.st && S.st.game, items = [], def = S.st && S.st.settings.launchMode === 'direct' ? 'direct' : 'steam';
     if (g && !g.running) {
-      items.push({ label: 'Play through Steam', act: 'play-mode', data: { mode: 'steam' }, icon: 'play' }, { label: 'Play directly (Cyberpunk2077.exe)', act: 'play-mode', data: { mode: 'direct' }, icon: 'play' });
-      if (!S.st.vanilla) items.push({ label: 'Play without mods (once)', act: 'vanilla-start', icon: 'play' });
-      items.push('-');
+      items.push({ label: 'Play through Steam', sub: def === 'steam' ? 'What Play does' : 'Steam starts the game', act: 'play-mode', data: { mode: 'steam' }, icon: 'play' },
+        { label: 'Play directly', sub: def === 'direct' ? 'What Play does: Cyberpunk2077.exe' : 'Starts Cyberpunk2077.exe', act: 'play-mode', data: { mode: 'direct' }, icon: 'play' });
+      if (!S.st.vanilla) items.push('-', { label: 'Play without mods, once', sub: 'Your mods come back when the game closes', act: 'vanilla-start', icon: 'play' });
     }
-    if (gameProcs().length) items.push({ label: 'Force close the game', act: 'kill', icon: 'stop', danger: true }, '-');
-    items.push({ label: 'Game folders', act: 'game-at', data: { k: 'folders' }, icon: 'folder' });
-    items.push('-', { label: 'Last launch report', act: 'go', data: { page: 'reports' }, icon: 'reports' }, { label: 'Find the problem mod', act: 'bisect-open', icon: 'bug' }, { label: 'Copy my saves now', act: 'bk-saves-now', icon: 'save' }, { label: 'Backups and restore points', act: 'tool', data: { tool: 'backups' }, icon: 'history' }, { label: 'Verify game files (Steam)', act: 'steam', data: { what: 'validate' }, icon: 'shield' }, { label: 'Launch settings', act: 'game-at', data: { k: 'launch' }, icon: 'gear' });
+    if (gameProcs().length) items.push(...(items.length ? ['-'] : []), { label: 'Force close the game', act: 'kill', icon: 'stop', danger: true });
+    items.push('-', { label: 'Launch options', act: 'game-at', data: { k: 'launch' }, icon: 'gear' });
     return items;
   }
+  const folderMenuItems = () => FOLDERS.map(([k, l, d]) => ({ label: l, sub: d, act: 'open-loc', data: { loc: k }, icon: 'folder' }));
   // force-closes the game, or what is left of it (crash reporter, launcher) when Steam still says "Running"
   async function killGame() {
     const procs = gameProcs(), game = procs.includes('Cyberpunk2077');
@@ -3573,6 +3827,10 @@
     'gal-step': t => galStep(+t.dataset.v),
     'gal-pick': t => { const p = S.pane; if (p && p.gal) { p.gal.i = +t.dataset.v; galRefresh(); } },
     'gal-zoom': () => { const p = S.pane; if (p && p.gal) { const items = galItems(p); openLightbox(items, items.indexOf(p.gal.list[galCur(p)]), paneTitle(p)); } },
+    'bb-copy': async t => {
+      const pre = t.closest('.bb-code').querySelector('pre');
+      try { await navigator.clipboard.writeText(pre.textContent); toast('Copied', '', 'ok', 2000); } catch (e) { toast('Could not copy', e.message, 'bad'); }
+    },
     'bb-img': t => {
       const p = S.pane, u = t.dataset.u, items = p && p.gal ? galItems(p) : [];
       const i = items.findIndex(x => x.u === u);
@@ -3660,6 +3918,26 @@
       try { await navigator.clipboard.writeText(crashSummary(c)); toast('Summary copied', 'Paste it in a forum post or on Discord.', 'ok', 4000); }
       catch (e) { toast('Could not copy', e.message, 'bad'); }
     },
+    'crash-bundle': async t => {
+      const c = ((S.launch.data && S.launch.data.crashes) || []).find(x => x.id === t.dataset.id);
+      if (!c) return;
+      t.disabled = true;
+      try {
+        await ensureCompat(false);
+        const k = crashKind(c), steps = c.acr && c.acr.steps && c.acr.steps.length ? c.acr.steps : k[3], co = S.lib.compat;
+        const intro = [crashSummary(c), '', `What this kind of crash means: ${k[2]}`, '', 'What cpmods suggests trying:', ...steps.map((s, i) => `${i + 1}. ${s}`)].join('\n');
+        const compat = co && !co.error ? (co.issues || []).filter(i => !i.ignored && (i.risk === 'high' || i.risk === 'medium')).map(i => `[${i.risk}] ${i.title}${arr(i.why)[0] ? ': ' + arr(i.why)[0] : ''}`) : [];
+        await api('/api/support', { crash: c.id, intro, compat, kinds: Object.fromEntries(Object.entries(CRASH_KIND).map(([kk, v]) => [kk, v[0]])) });
+        toast('Crash report ready', 'Give crash-report.md to an AI chat or attach it to a forum post; crash-logs.zip has the full logs.', 'ok', 9000);
+      } catch (e) { toast('Could not make the report', e.message, 'bad', 8000); }
+      finally { t.disabled = false; }
+    },
+    'blame-bisect': t => {
+      const cands = new Set(bisectCandidates().map(m => m.name)), sel = {};
+      JSON.parse(t.dataset.names || '[]').filter(n => cands.has(n)).forEach(n => { sel[n] = true; });
+      openPane({ kind: 'bisect', sel: Object.keys(sel).length ? sel : null, scope: '' });
+    },
+    'get-reqs': t => getWithReqs(t),
     'bisect-open': () => openBisect(),
     'bisect-scope': t => {
       const p = S.pane;
@@ -3718,7 +3996,26 @@
     'modlist-export': () => exportModList(),
     'modlist-import': () => { const f = $('#ml-file'); if (f) { f.value = ''; f.click(); } },
     'package': t => makePackage(t.dataset.apponly === '1'),
-    'settings-save': () => saveSettings({ patchLabel: $('#s-label').value, patchDate: $('#s-date').value }, true),
+    'patch-save': async () => {
+      const g = S.st.game;
+      await saveSettings({ patchLabel: $('#s-label').value, patchDate: $('#s-date').value, patchSource: 'manual', patchFor: g.version ? patchName(g.version) : S.st.settings.patchFor }, true);
+      S.patchEdit = false; S.lib.compatStale = true; ensureCompat(true); renderPatchCard();
+    },
+    'patch-detect': async () => {
+      try {
+        const r = await api('/api/patch', { op: 'detect', force: true });
+        toast(`Patch ${r.patchLabel}`, `Released ${fmtDate(r.patchDate)}${r.patchSource === 'steam' ? ', from Steam\'s announcement' : r.patchSource === 'local' ? ', the day Steam installed it' : ''}.`, 'ok', 6000);
+        S.patchEdit = false; S.lib.compatStale = true; S.b.loaded = false; S.b.items = []; S.b.seq++;
+        await refreshState(); ensureCompat(true); renderPatchCard();
+      } catch (e) { toast('Could not find the patch', e.message, 'bad', 8000); }
+    },
+    'patch-edit': t => { S.patchEdit = t.dataset.v === '1'; renderPatchCard(); if (S.patchEdit) { const i = $('#s-label'); if (i) i.focus(); } },
+    'patch-all': () => { S.patchAll = true; renderPatchCard(); },
+    'patch-off': () => patchOff(),
+    'patch-on': () => patchOn(),
+    'patch-done': () => saveSettings({ patchPrev: '', patchAt: '' }),
+    'overlays-check': () => loadOverlays(),
+    'folders-menu': t => openMenu(t, folderMenuItems()),
     'sys': t => sys(t.dataset.op),
     'win': t => window.chrome.webview.postMessage(t.dataset.v),
     'tb-reload': () => location.reload(),
@@ -3969,11 +4266,12 @@
     if (S.modSig && modSig !== S.modSig) { if (S.lib.compat) S.lib.compatStale = true; S.launch.key = ''; }
     S.modSig = modSig;
     renderNav(); renderSideFoot(); renderBanner(); renderActivity();
+    maybeDetectPatch();
     const sig = stateSig(st);
     if (!S.booted) { S.booted = true; S.sig = sig; renderPage(); if (S.pane) renderPane(); loadUpdate(); return; }
     if (sig !== S.sig) {
       S.sig = sig;
-      if (S.lib.compatStale && (S.page === 'library' || S.page === 'compat')) debounce('compat', () => ensureCompat(true), 1500);
+      if (S.lib.compatStale && (S.page === 'library' || S.page === 'compat' || S.page === 'game')) debounce('compat', () => ensureCompat(true), 1500);
       if (S.page === 'discover') { renderResults(true); renderModders(); }
       else if (S.page === 'collections') renderColResults();
       // the Compatibility page has its own data (redrawn when its check reruns), not this state

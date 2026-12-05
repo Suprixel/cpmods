@@ -1622,11 +1622,265 @@ function Stop-Bisect([bool]$KeepCulprit, $Job) {
     $dis = @($s.disabled | ForEach-Object { $_.name })
     $back = @($b.scope | Where-Object { $dis -contains $_ -and -not ($KeepCulprit -and $_ -eq $b.culprit) })
     $fail = Set-ModsEnabled $back $true $Job
+    if (@($b.history).Count) { try { Add-BisectHistory $b } catch { Write-Note "Troubleshooting history: $($_.Exception.Message)" } }
     Remove-Item -LiteralPath (Get-BisectFile) -Force -ErrorAction SilentlyContinue
     $msg = "Turned $($back.Count) mod(s) back on"
     if ($KeepCulprit -and $b.culprit) { $msg += "; $($b.culprit) stays off" }
     if ($fail.Count) { $msg += ". Problems: $($fail -join '; ')" }
     $msg
+}
+
+# finished troubleshooting runs (newest first, 20 kept): what they found or cleared, for the crash comparison
+function Get-BisectHistoryFile { Join-Path (Get-CpPaths).state 'bisect-history.json' }
+function Get-BisectHistory { $f = Get-BisectHistoryFile; if (Test-Path -LiteralPath $f) { @(Read-JsonFile $f | Where-Object { $_ }) } else { @() } }
+function Add-BisectHistory($B) {
+    $e = [ordered]@{ started = (ConvertTo-Iso $B.started); ended = (Get-Date).ToString('s'); scope = @($B.scope); rounds = @($B.history).Count
+        outcome = $(if ($B.phase -eq 'done') { "$($B.outcome)" } else { 'stopped' }); culprit = $B.culprit
+    }
+    Write-JsonFile (Get-BisectHistoryFile) @(@($e) + @(Get-BisectHistory) | Select-Object -First 20)
+}
+#endregion
+
+#region launch journal: the mods on at each launch, to compare launches that crashed with ones that did not
+function Get-JournalFile { Join-Path (Get-CpPaths).state 'launches.json' }
+function Get-LaunchJournal {
+    $f = Get-JournalFile
+    $j = if (Test-Path -LiteralPath $f) { try { Read-JsonFile $f } catch { $null } } else { $null }
+    if ($j -isnot [Collections.IDictionary]) { $j = [ordered]@{ v = 1; sets = @(); sessions = @() } }
+    $j
+}
+# the game started: which mods are on (none while playing without mods). Each different set of mods is stored once; 400 launches kept
+function Add-LaunchRecord {
+    $van = Get-VanillaState
+    $names = @(if (-not $van) { @((Get-State).mods | ForEach-Object { "$($_.name)" } | Sort-Object -Unique) })
+    $j = Get-LaunchJournal
+    $sets = [Collections.Generic.List[object]]::new()
+    foreach ($x in @($j.sets)) { $sets.Add(@($x)) }
+    $key = $names -join "`n"
+    $i = -1
+    for ($k = 0; $k -lt $sets.Count; $k++) { if ((@($sets[$k]) -join "`n") -eq $key) { $i = $k; break } }
+    if ($i -lt 0) { $sets.Add($names); $i = $sets.Count - 1 }
+    $ses = [Collections.Generic.List[object]]::new()
+    foreach ($x in @($j.sessions)) { if ($x) { $ses.Add($x) } }
+    $ses.Add([ordered]@{ at = (Get-Date).ToString('s'); end = $null; set = $i; vanilla = [bool]$van; bisect = [bool](Get-BisectState) })
+    if ($ses.Count -gt 400) { $ses.RemoveRange(0, $ses.Count - 400) }
+    # only the sets still in use are kept, renumbered
+    $map = @{}; $keep = [Collections.Generic.List[object]]::new()
+    foreach ($x in $ses) { $o = [int]$x.set; if (-not $map.ContainsKey($o)) { $map[$o] = $keep.Count; $keep.Add($sets[$o]) }; $x.set = $map[$o] }
+    Write-JsonFile (Get-JournalFile) ([ordered]@{ v = 1; sets = $keep.ToArray(); sessions = $ses.ToArray() })
+}
+# the game closed: when the last launch ended
+function Close-LaunchRecord {
+    $j = Get-LaunchJournal
+    $last = @($j.sessions)[-1]
+    if (-not $last -or $last.end -or ((Get-Date) - [datetime]$last.at).TotalDays -gt 2) { return }
+    $last.end = (Get-Date).ToString('s')
+    Write-JsonFile (Get-JournalFile) $j
+}
+# launches with their mods, the crashes since the first recorded launch and the finished troubleshooting runs
+function Get-CrashBlameData {
+    $j = Get-LaunchJournal
+    $ses = @($j.sessions | Where-Object { $_ })
+    $crashes = @()
+    if ($ses.Count) {
+        $since = ([datetime]$ses[0].at).AddMinutes(-5)
+        $n = @(Get-CrashFolders | Where-Object { $_.time -ge $since }).Count
+        $crashes = @(Get-CrashList ([Math]::Max(12, [Math]::Min(80, $n))) | Where-Object { [datetime]$_.time -ge $since } | ForEach-Object {
+                [ordered]@{ id = $_.id; time = $_.time; kind = $_.kind; strong = @($_.suspects | Where-Object { $_.strong } | ForEach-Object { $_.mod }) } })
+    }
+    [ordered]@{ sets = @(foreach ($x in @($j.sets)) { , @($x) }); sessions = $ses; crashes = $crashes; bisects = @(Get-BisectHistory) }
+}
+#endregion
+
+#region overlays and injectors: programs that hook the game, a common cause of crashes at launch and GPU crashes
+$script:OverlayProcs = @(
+    @('rtss', 'RivaTuner Statistics Server', 'warn', 'Draws its on-screen display by hooking the game. A known cause of crashes at launch and with frame generation (and of a black cpmods window).', 'If the game crashes at launch, close it, or add Cyberpunk2077.exe in RTSS with Application detection level None.'),
+    @('msiafterburner', 'MSI Afterburner', 'info', 'Applies your graphics card overclock, undervolt and fan curve.', 'GPU crashes ("device removed") are often an unstable overclock or undervolt: play once at stock settings to rule it out.'),
+    @('discord', 'Discord', 'info', 'Its in-game overlay hooks the game when it is turned on.', 'If the game crashes at launch or stutters, turn the overlay off (Discord settings, Game Overlay).'),
+    @('nvidia overlay', 'NVIDIA overlay', 'info', 'The NVIDIA App overlay (Alt+Z) and instant replay hook the game.', 'Usually fine. Turn instant replay off if you see stutter.'),
+    @('overwolf', 'Overwolf', 'warn', 'An overlay platform (CurseForge, Outplayed) that hooks games.', 'A common cause of crashes at launch: close it while playing Cyberpunk.'),
+    @('medal', 'Medal', 'warn', 'A clip recorder that hooks the game.', 'Close it to rule it out if the game crashes.'),
+    @('obs64', 'OBS Studio', 'info', 'Its Game Capture hooks the game (Display Capture does not).', 'Usually fine. Use Display Capture to rule it out.'),
+    @('losslessscaling', 'Lossless Scaling', 'info', 'Adds its own scaling and frame generation on top of the game.', 'Do not combine it with the game''s frame generation; close it to rule it out.')
+)
+function Get-OverlayCheck {
+    $out = [Collections.Generic.List[object]]::new()
+    $add = { param($id, $name, $where, $level, $what, $fix, $file, $mod) if (-not @($out | Where-Object { $_.id -eq $id }).Count) { $out.Add([ordered]@{ id = $id; name = $name; where = $where; level = $level; what = $what; fix = $fix; file = $file; mod = $mod }) } }
+    $run = @{}
+    foreach ($p in [Diagnostics.Process]::GetProcesses()) { $run[$p.ProcessName.ToLower()] = $true; $p.Dispose() }
+    foreach ($x in $script:OverlayProcs) { if ($run[$x[0]]) { & $add $x[0] $x[1] 'running' $x[2] $x[3] $x[4] $null $null } }
+    $gb = try { (Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' -ErrorAction Stop).HistoricalCaptureEnabled } catch { $null }
+    if ($gb -eq 1) { & $add 'gamebar' 'Xbox Game Bar background recording' 'windows' 'info' 'Windows keeps recording the last minutes of play, which costs some performance.' 'Windows settings, Gaming, Captures: turn off "Record what happened".' $null $null }
+    # files the game loads at start in place of Windows ones: ReShade, Special K, upscaler and frame generation swaps
+    $bin = Join-Path (Get-CpPaths).game 'bin\x64'
+    $own = (Get-OwnerMaps (Get-State)).file
+    $fwn = @{}; foreach ($x in @(Get-Frameworks)) { $fwn["$($x.name)"] = $true }
+    foreach ($leaf in 'dxgi.dll', 'd3d11.dll', 'd3d12.dll', 'dinput8.dll', 'dsound.dll', 'version.dll', 'winmm.dll', 'winhttp.dll', 'wininet.dll', 'xinput1_3.dll', 'xinput1_4.dll', 'nvngx.dll', 'OptiScaler.dll', 'dlss-enabler.dll', 'dlssg_to_fsr3_amd_is_better.dll', 'SpecialK64.dll', 'ReShade64.dll') {
+        $p = Join-Path $bin $leaf
+        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        $vi = (Get-Item -LiteralPath $p).VersionInfo
+        $tag = "$($vi.ProductName) $($vi.FileDescription)"
+        $rel = "bin\x64\$leaf"
+        $mod = if ($own.ContainsKey($rel)) { $own[$rel] } else { $null }
+        # the loaders of RED4ext (winmm.dll) and Cyber Engine Tweaks (version.dll, an ASI loader) belong there
+        if (($mod -and $fwn[$mod]) -or ($leaf -eq 'winmm.dll' -and $tag -match 'RED4ext') -or ($leaf -eq 'version.dll' -and $tag -match '(?i)ASI Loader')) { continue }
+        if ($tag -match 'ReShade') {
+            $addons = @(Get-ChildItem -LiteralPath $bin -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.addon64', '.addon' } | ForEach-Object { $_.BaseName })
+            & $add 'reshade' 'ReShade' 'game' 'warn' "Injects post-processing into the game's rendering ($leaf$(if ($addons.Count) { ", add-ons: $($addons -join ', ')" }))." 'With path tracing or frame generation it is a known source of crashes and glitches. To test without it, rename the file (for example to dxgi.dll.off).' $rel $mod
+        }
+        elseif ($tag -match 'Special K') { & $add 'specialk' 'Special K' 'game' 'warn' "Injects into the game's rendering for HDR and frame pacing ($leaf)." 'Test once without it if the game crashes.' $rel $mod }
+        elseif ($tag -match '(?i)OptiScaler' -or $leaf -eq 'OptiScaler.dll') { & $add 'optiscaler' 'OptiScaler' 'game' 'warn' "Replaces the game's upscaler ($leaf)." 'A common source of crashes after a game or driver update: test without it.' $rel $mod }
+        elseif ($tag -match '(?i)DLSS Enabler' -or $leaf -eq 'dlss-enabler.dll') { & $add 'dlssenabler' 'DLSS Enabler' 'game' 'warn' "Swaps the game's frame generation ($leaf)." 'A common source of crashes after a game or driver update: test without it.' $rel $mod }
+        elseif ($leaf -eq 'dlssg_to_fsr3_amd_is_better.dll') { & $add 'fgswap' 'Frame generation swap' 'game' 'warn' "Replaces DLSS frame generation ($leaf$(if ($vi.ProductName) { ": $($vi.ProductName)" }))." 'If crashes started after a game or driver update, test without it.' $rel $mod }
+        else { & $add "dll-$leaf" $(if ($vi.ProductName) { "$($vi.ProductName)" } else { $leaf }) 'game' 'warn' "$leaf is loaded by the game at start in place of the Windows file$(if ($vi.FileDescription) { " ($($vi.FileDescription))" })." 'If you do not know what it is, move it out of bin\x64 to test.' $rel $mod }
+    }
+    $out
+}
+#endregion
+
+#region support bundle: a report to read or hand to an AI (crash-report.md) and a zip with the full logs for a forum post
+function Get-LogExcerpt([string]$Path, [int]$Tail = 60, [int]$Errors = 30) {
+    $lines = @(Read-SharedLines $Path | Where-Object { $_ })
+    $cut = { param($l) if ($l.Length -gt 300) { $l.Substring(0, 300) + ' ...' } else { $l } }
+    $out = [Collections.Generic.List[string]]::new()
+    if ($lines.Count -gt $Tail) {
+        $early = @($lines[0..($lines.Count - $Tail - 1)] | Where-Object { $_ -match '(?i)\b(error|critical|fatal|exception|failed|warn(ing)?)\b' } | Select-Object -Last $Errors)
+        if ($early.Count) { $out.Add('(problem lines from earlier in the file)'); foreach ($l in $early) { $out.Add((& $cut $l)) }; $out.Add('(...)') }
+        $lines = $lines[($lines.Count - $Tail)..($lines.Count - 1)]
+    }
+    foreach ($l in $lines) { $out.Add((& $cut $l)) }
+    $out -join "`n"
+}
+
+# $Kinds: crash kind -> readable name, from the UI
+function New-SupportBundle([string]$CrashId, [string]$Intro, [string[]]$Compat, $Kinds) {
+    $g = (Get-CpPaths).game
+    $lr = Get-LaunchReport
+    $all = @($lr.crashes)
+    $c = @($all | Where-Object { $_.id -eq $CrashId })[0]
+    if (-not $c -and $CrashId) { $all = @(Get-CrashList 60); $c = @($all | Where-Object { $_.id -eq $CrashId })[0] }
+    if (-not $c) { throw 'That crash report is not there any more' }
+    $at = [datetime]$c.time
+    $root = Get-SafetyDir 'support'
+    $dir = Join-Path $root ('crash-' + $at.ToString('yyyyMMdd-HHmmss'))
+    if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+    $logDir = Join-Path $dir 'logs'
+    [void](New-Item -ItemType Directory -Force -Path $logDir)
+    $s = Get-State; $set = Get-CpSettings; $gs = Get-GameState
+    $md = [Text.StringBuilder]::new()
+    $w = { param([string]$t = '') [void]$md.AppendLine($t) }
+    $when = { param($d) if ($d) { ([datetime]$d).ToString('yyyy-MM-dd HH:mm') } else { '?' } }
+    $cell = { param($v) ("$v" -replace '\|', '/') }
+    $kindOf = { param($k) if ($Kinds -and $Kinds["$k"]) { "$($Kinds["$k"])" } else { "$k" } }
+    $fence = '```'
+    & $w '# Cyberpunk 2077 crash report'
+    & $w
+    & $w "Made by cpmods $(Get-CpVersion) on $((Get-Date).ToString('yyyy-MM-dd HH:mm')). It describes one crash of a modded Cyberpunk 2077: what the crash report says, the PC, programs that hook the game, the mods and what changed before the crash, other recent crashes and the end of each log. Read it, paste it into an AI chat, or attach it to a forum post. The zip next to it has the full logs."
+    & $w
+    if ($Intro) { & $w '## Summary'; & $w; & $w $Intro.Trim(); & $w }
+    & $w '## Game and PC'
+    & $w
+    $so = try { Get-SteamLaunchOptions } catch { $null }
+    $os = try { Get-CimInstance Win32_OperatingSystem -ErrorAction Stop } catch { $null }
+    $cpu = try { (Get-CimInstance Win32_Processor -ErrorAction Stop | Select-Object -First 1).Name } catch { $null }
+    & $w "- Game: Cyberpunk 2077 $($gs.version) (build $($gs.build)), started $(if ($set.launchMode -eq 'direct') { 'directly' } else { 'through Steam' })$(if ($so -and $so.value) { ", Steam launch options: $($so.value)" })"
+    & $w "- Mods are checked against patch $($set.patchLabel), released $($set.patchDate)"
+    if ($os) { & $w "- Windows: $($os.Caption) $($os.Version), $([Math]::Round($os.TotalVisibleMemorySize / 1MB)) GB of memory" }
+    if ($cpu) { & $w "- Processor: $($cpu.Trim())" }
+    foreach ($v in @(try { Get-CimInstance Win32_VideoController -ErrorAction Stop } catch { })) { & $w "- Graphics: $($v.Name), driver $($v.DriverVersion)" }
+    & $w
+    & $w '## Programs that hook the game'
+    & $w
+    $ov = @(try { Get-OverlayCheck } catch { })
+    if ($ov.Count) { foreach ($o in $ov) { & $w "- $($o.name)$(if ($o.where -eq 'running') { ' (running when this report was made)' } elseif ($o.file) { " ($($o.file)$(if ($o.mod) { ", from the mod $($o.mod)" }))" }): $($o.what)" } }
+    else { & $w 'None found: no overlay running when this report was made, no injector in bin\x64.' }
+    & $w
+    & $w '## This crash (raw data from the crash report)'
+    & $w
+    # stack frames and loaded plugins as one line each
+    $raw = [ordered]@{ kindName = (& $kindOf $c.kind) }
+    foreach ($k in @($c.Keys)) { $raw[$k] = $c[$k] }
+    $raw.stack = @($c.stack | ForEach-Object { "$($_.module)+$($_.offset)$(if ($_.mod) { " (mod: $($_.mod))" })" })
+    $raw.plugins = @($c.plugins | ForEach-Object { "$($_.file)$(if ($_.mod) { " (mod: $($_.mod))" })" })
+    & $w ($fence + 'json')
+    & $w (ConvertTo-Json -InputObject $raw -Depth 8)
+    & $w $fence
+    & $w
+    & $w '## Other recent crashes'
+    & $w
+    $others = @($all | Where-Object { $_.id -ne $c.id })
+    if ($others.Count) {
+        & $w '| When | Kind | After | Where it crashed | Mods named |'
+        & $w '|---|---|---|---|---|'
+        foreach ($o in $others) {
+            $up = if ($null -ne $o.uptime) { "$([Math]::Round([double]$o.uptime / 60)) min" } else { '?' }
+            & $w ('| {0} | {1} | {2} | {3} | {4} |' -f (& $when $o.time), (& $kindOf $o.kind), $up, (& $cell $(if ($o.signature) { $o.signature } else { '-' })), (& $cell (@($o.suspects | Where-Object { $_.strong } | ForEach-Object { $_.mod }) -join ', ')))
+        }
+    }
+    else { & $w 'None in the crash folders.' }
+    & $w
+    & $w '## Last launches (from the RED4ext logs)'
+    & $w
+    if (@($lr.history).Count) { foreach ($x in @($lr.history)) { & $w "- $(& $when $x.start): $($x.result) after $([Math]::Round([double]$x.seconds / 60)) min, $($x.plugins) RED4ext plugins" } }
+    else { & $w 'No launch recorded.' }
+    & $w
+    & $w "## Mods ($(@($s.mods).Count) on, $(@($s.disabled).Count) off)"
+    & $w
+    $fw = @{}; foreach ($f in @(Get-Frameworks)) { $fw["$($f.name)"] = $true }
+    & $w '| Mod | Version | Type | Nexus id | Installed |'
+    & $w '|---|---|---|---|---|'
+    foreach ($m in @($s.mods | Sort-Object name)) { & $w ('| {0}{1} | {2} | {3} | {4} | {5} |' -f (& $cell $m.name), $(if ($fw["$($m.name)"]) { ' (framework)' } else { '' }), (& $cell $m.version), ((Get-ModKinds $m.files) -join ', '), $m.modId, (& $when $m.installed)) }
+    if (@($s.disabled).Count) { & $w; & $w "Turned off: $((@($s.disabled | ForEach-Object { "$($_.name)" }) | Sort-Object) -join ', ')" }
+    & $w
+    & $w '## Installed, updated or turned off in the 7 days before the crash'
+    & $w
+    $chg = @(@($s.mods | Where-Object { $_.installed } | ForEach-Object { [pscustomobject]@{ t = [datetime]$_.installed; what = "installed or updated $($_.name) $($_.version)" } }) + @($s.disabled | Where-Object { $_.disabledAt } | ForEach-Object { [pscustomobject]@{ t = [datetime]$_.disabledAt; what = "turned off $($_.name)" } }) | Where-Object { $_.t -le $at -and $_.t -ge $at.AddDays(-7) } | Sort-Object t -Descending)
+    if ($chg.Count) { foreach ($x in $chg) { & $w "- $(& $when $x.t): $($x.what)" } } else { & $w 'Nothing.' }
+    if (@($Compat).Count) { & $w; & $w '## Compatibility check (cpmods)'; & $w; foreach ($x in @($Compat)) { & $w "- $x" } }
+    $ls = $lr.session
+    $latest = $ls -and $ls.start -and [datetime]$ls.start -le $at.AddSeconds(10) -and @($all | Where-Object { [datetime]$_.time -gt $at }).Count -eq 0
+    if ($latest -and (@($lr.issues).Count -or @($lr.mods | Where-Object { $_.status -in 'error', 'warn' }).Count)) {
+        & $w; & $w '## What the mod logs said at that launch'; & $w
+        foreach ($i in @($lr.issues)) { & $w "- $($i.title)$(if ($i.detail) { ": $($i.detail)" })" }
+        foreach ($m in @($lr.mods | Where-Object { $_.status -in 'error', 'warn' })) { & $w "- $($m.name): $((@($m.notes) | ForEach-Object { $_.text }) -join ' / ')" }
+    }
+    # logs: the end of each in the report, the whole files in the zip
+    $files = [Collections.Generic.List[string]]::new()
+    $r4 = @(Get-R4Sessions | Where-Object { $_.start -le $at.AddSeconds(10) } | Sort-Object start)[-1]
+    if ($r4) { $files.Add((Join-Path $g "red4ext\logs\$($r4.log)")) }
+    foreach ($x in 'bin\x64\plugins\cyber_engine_tweaks\cyber_engine_tweaks.log', 'bin\x64\plugins\cyber_engine_tweaks\scripting.log', 'r6\logs\redscript_rCURRENT.log') { $files.Add((Join-Path $g $x)) }
+    if ($r4) { $pl = Read-PluginLogs $r4.start $at.AddMinutes(1); foreach ($x in $pl) { $files.Add($x.path) } }
+    if ($c.acr -and $c.acr.log) { $files.Add((Join-Path $g $c.acr.log)) }
+    $cd = if ($c.source -eq 'game') { Join-Path (Get-GameLocations).crashes $c.id } else { $null }
+    if ($cd -and (Test-Path -LiteralPath $cd)) { foreach ($x in @(Get-ChildItem -LiteralPath $cd -File | Where-Object { $_.Extension -in '.txt', '.json', '.log' })) { $files.Add($x.FullName) } }
+    & $w
+    & $w '## Logs'
+    & $w
+    & $w "The end of each log, with problem lines from earlier in it.$(if (-not $latest) { ' Careful: the mod logs below are from the latest launch, which came after this crash.' })"
+    foreach ($f in $files) {
+        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { continue }
+        $rel = Get-RelGamePath $f
+        $name = if ($rel) { $rel } else { 'crash report\' + [IO.Path]::GetFileName($f) }
+        & $w; & $w "### $name"; & $w; & $w $fence; & $w (Get-LogExcerpt $f); & $w $fence
+        try { Copy-Item -LiteralPath $f -Destination (Join-Path $logDir ($name -replace '[\\/:]', '_')) -Force } catch { }
+    }
+    $mdPath = Join-Path $dir 'crash-report.md'
+    # the Windows user name stays out of the report
+    [IO.File]::WriteAllText($mdPath, $md.ToString().Replace($env:USERPROFILE, '%USERPROFILE%'), [Text.UTF8Encoding]::new($false))
+    Copy-Item -LiteralPath $mdPath -Destination $logDir
+    if ($cd -and (Test-Path -LiteralPath $cd)) {
+        $cdo = Join-Path $logDir 'crash-folder'
+        [void](New-Item -ItemType Directory -Force -Path $cdo)
+        foreach ($x in @(Get-ChildItem -LiteralPath $cd -File | Where-Object { $_.Length -lt 64MB })) { try { Copy-Item -LiteralPath $x.FullName -Destination $cdo } catch { } }
+    }
+    $zip = Join-Path $dir 'crash-logs.zip'
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::CreateFromDirectory($logDir, $zip)
+    Remove-Item -LiteralPath $logDir -Recurse -Force
+    # the newest 10 reports are kept
+    @(Get-ChildItem -LiteralPath $root -Directory | Sort-Object Name -Descending | Select-Object -Skip 10) | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    Write-Note "Crash report for $($c.id) saved: $dir"
+    [ordered]@{ dir = $dir; report = $mdPath; zip = $zip }
 }
 #endregion
 

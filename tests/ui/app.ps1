@@ -23,7 +23,7 @@ try {
     # the hidden test window counts as a background tab (20 s polls): make every page load see itself as visible
     [void](Invoke-Cdp 'Page.addScriptToEvaluateOnNewDocument' @{ source = 'Object.defineProperty(document, "hidden", { get: () => false }); Object.defineProperty(document, "visibilityState", { get: () => "visible" });' })
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/settings' })
-    Check ([bool](WaitJs 'document.querySelectorAll(".sx").length === 8')) 'settings: 8 sections (launch and backups moved to the Game page, the mouse has its own)'
+    Check ([bool](WaitJs 'document.querySelectorAll(".sx").length === 7')) 'settings: 7 sections (launch, backups and the game patch on the Game page, the mouse has its own)'
     Check ((Js 'document.querySelectorAll(".sx.open").length') -eq 1) 'settings: only Downloads open at first'
     Check ((Js 'document.querySelector("#sx-downloads .sx-t span").textContent') -like '*asks when two mods share a file*') 'settings: closed header shows values'
     [void](Click '[data-act="sx"][data-k="perf"]')
@@ -45,7 +45,7 @@ try {
     Check ((& $find 'browser') -eq 'sx-downloads,sx-perf' -and (Js 'document.querySelectorAll("#sx-perf .setting:not([hidden])").length') -eq 1) 'settings search: "browser" finds the links row and the app window row'
     Check ((& $find 'disk') -eq 'sx-perf' -and -not (Js 'document.getElementById("disk-now").hidden') -and (Js 'document.getElementById("perf-now").hidden')) 'settings search: a matching heading shows its group only'
     Check (-not (& $find 'zzqx') -and -not (Js 'document.getElementById("set-none").hidden')) 'settings search: nothing found says so'
-    Check (((& $find '') -split ',').Count -eq 8 -and (Js 'document.activeElement.id') -eq 'set-q') 'settings search: clearing shows every section again, the box keeps focus'
+    Check (((& $find '') -split ',').Count -eq 7 -and (Js 'document.activeElement.id') -eq 'set-q') 'settings search: clearing shows every section again, the box keeps focus'
     [void](Js 'document.activeElement.blur()')
     Check ((Js 'document.querySelectorAll(".perf-est").length') -eq 0) 'settings: memory numbers hidden by default'
     [void](Click '[data-act="perf-info"]')
@@ -56,7 +56,7 @@ try {
     for ($i = 0; $i -lt 20 -and -not (Api '/api/state').settings.askOverwrite; $i++) { [void](Js '(() => { const e = document.querySelector("[data-setting=askOverwrite]"); if (!e.checked) { e.checked = true; e.dispatchEvent(new Event("change", { bubbles: true })); } })()'); Start-Sleep -Milliseconds 500 }
     Check ((Api '/api/state').settings.askOverwrite -eq $true) 'settings: ask switch back on'
     [void](Click '[data-act="sx-all"]'); Start-Sleep -Milliseconds 300
-    Check ((Js 'document.querySelectorAll(".sx.open").length') -eq 8) 'settings: expand all'
+    Check ((Js 'document.querySelectorAll(".sx.open").length') -eq 7) 'settings: expand all'
     Check ([bool](WaitJs '/cpmods \d+\.\d+/.test((document.querySelector("#upd-set") || {}).innerText || "") && /does not update itself/.test(document.querySelector("#upd-set").innerText)' 8000)) 'settings: App shows the version; this sandbox copy does not update itself'
     Shot 'ui-settings.jpg'
     [void](Click '[data-act="sx-all"]'); Start-Sleep -Milliseconds 300
