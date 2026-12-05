@@ -265,10 +265,25 @@ function Backup-Saves([string]$Reason, [string]$SavesDir, [string[]]$Names, [int
     $saves = if ($Names) { @($all | Where-Object { $Names -contains $_.Name }) } else { @($all | Select-Object -First $Count) }
     if (-not $saves) { return $null }
     $root = Get-SavesBackupDir
+    # a file an older copy already holds (same path, size and time) becomes a hard link to it, so it takes no space twice.
+    # Copies are never changed in place, so they can share files; where links fail (FAT drives) the file is copied
+    $have = @{}
+    foreach ($o in Get-ChildItem -LiteralPath $root -Directory) {
+        foreach ($f in Get-ChildItem -LiteralPath $o.FullName -Recurse -File -Force) { $have['{0}|{1}|{2}' -f [IO.Path]::GetRelativePath($o.FullName, $f.FullName), $f.Length, $f.LastWriteTimeUtc.Ticks] = $f.FullName }
+    }
+    if ($have.Count) { try { Add-CpLinkType } catch { $have = @{} } }
     $id = New-SafetyId $root ''
     $dest = Join-Path $root $id
     [void](New-Item -ItemType Directory -Force -Path $dest)
-    foreach ($sv in $saves) { Copy-Item -LiteralPath $sv.FullName -Destination (Join-Path $dest $sv.Name) -Recurse -Force }
+    foreach ($sv in $saves) {
+        foreach ($f in Get-ChildItem -LiteralPath $sv.FullName -Recurse -File -Force) {
+            $rel = Join-Path $sv.Name ([IO.Path]::GetRelativePath($sv.FullName, $f.FullName))
+            $to = Join-Path $dest $rel
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
+            $old = $have['{0}|{1}|{2}' -f $rel, $f.Length, $f.LastWriteTimeUtc.Ticks]
+            if (-not ($old -and [CpLink]::CreateHardLink($to, $old, [IntPtr]::Zero))) { [IO.File]::Copy($f.FullName, $to, $true) }
+        }
+    }
     $size = [long](Get-ChildItem -LiteralPath $dest -Recurse -File | Measure-Object Length -Sum).Sum
     $info = [ordered]@{ at = (Get-Date).ToString('s'); reason = $Reason; saves = @($saves | ForEach-Object { [ordered]@{ name = $_.Name; time = $_.SavedAt.ToString('s') } }); size = $size
         # only a copy of the newest saves stands for the setup; a few picked saves must not make the next automatic copy look done
@@ -281,6 +296,14 @@ function Backup-Saves([string]$Reason, [string]$SavesDir, [string[]]$Names, [int
     Write-Note "Backed up $($saves.Count) saves ($Reason)"
     $info.id = $id
     $info
+}
+function Add-CpLinkType {
+    Import-CpType 'CpLink' @'
+using System; using System.Runtime.InteropServices;
+public static class CpLink {
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CreateHardLink(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+}
+'@
 }
 # a copy is due when the setting is on and the mod setup changed since the last copy
 function Test-SaveBackupDue {

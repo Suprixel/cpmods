@@ -10,7 +10,7 @@ $inst = {
     Install-ModArchive "$Sb\downloads\$n.zip" ([ordered]@{ name = $n; version = '1'; source = "nexus:$mid/$fid"; modId = $mid; fileId = $fid; fileName = "$n main" }) | Out-Null
 }
 # ids far above real Nexus ones
-foreach ($x in @('NxA', 990001, 1), @('NxB', 990002, 2), @('NxC', 990003, 3)) { pwsh -NoProfile -Command $inst -args $Sb, $x[0], $x[1], $x[2] }
+foreach ($x in @('NxA', 990001, 1), @('NxB', 990002, 2), @('NxC', 990003, 3), @('NxT1', 990021, 21), @('NxT2', 990022, 22), @('NxT3', 990023, 23)) { pwsh -NoProfile -Command $inst -args $Sb, $x[0], $x[1], $x[2] }
 . "$sp\cdp.ps1"
 Add-Type -Namespace U17 -Name W -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindow(string c, string t);'
 $env:CPMODS_CDP = '9339'; $env:CPMODS_SAVES = "$Sb\savedgames"; $env:CPMODS_CONFIG = "$Sb\gameconfig"; $env:CPMODS_NOLAUNCH = '1'
@@ -23,15 +23,15 @@ function WaitJs([string]$Expr, [int]$Ms = 12000) { $sw = [Diagnostics.Stopwatch]
 function Yes([string]$Expr, [int]$Ms = 12000) { (WaitJs $Expr $Ms) -eq $true }
 function SetVal([string]$Sel, [string]$V, [string]$Ev = 'change') { [void](Js "(() => { const e = document.querySelector($(Q $Sel)); e.value = $(Q $V); e.dispatchEvent(new Event($(Q $Ev), { bubbles: true })); })()") }
 $rows = 'document.querySelectorAll("#au-list .au-row").length'
-# Nexus in the page: modder 99000501 made six mods (two installed), 99000502 made NxC; the launch report has ten mods
+# Nexus in the page: modder 99000501 made six mods (two installed), 99000502 made NxC, 99000504 made the three NxT; the launch report has ten mods
 $stub = @'
 (() => {
   const now = Date.now(), iso = d => new Date(now - d * 864e5).toISOString();
-  const T = { memberId: 99000501, name: 'theTester', avatar: '' }, O = { memberId: 99000502, name: 'OtherDev', avatar: '' };
+  const T = { memberId: 99000501, name: 'theTester', avatar: '' }, O = { memberId: 99000502, name: 'OtherDev', avatar: '' }, R = { memberId: 99000504, name: 'TriMaker', avatar: '' };
   const mod = (id, name, cat, e, d, up) => ({ modId: id, name, summary: name + ' summary', version: '1', author: up.name, updatedAt: iso(d), createdAt: iso(d + 30), endorsements: e, downloads: e * 10, adultContent: false, thumbnailUrl: '', thumbnailLargeUrl: '', modCategory: { name: cat }, uploader: up, tags: [], modRequirements: { nexusRequirements: { nodes: [] } } });
   const mine = [mod(990001, 'NxA Lights', 'Visuals and Graphics', 900, 3, T), mod(990002, 'NxB Scopes', 'Utilities', 500, 40, T), mod(990011, 'Tester LUT', 'Visuals and Graphics', 800, 10, T),
     mod(990012, 'Tester Weather', 'Visuals and Graphics', 300, 70, T), mod(990013, 'Tester Tool', 'Utilities', 100, 5, T), mod(990014, 'Tester Fog', 'Visuals and Graphics', 50, 400, T)];
-  const all = mine.concat([mod(990003, 'NxC Thing', 'Gameplay', 70, 9, O)]);
+  const all = mine.concat([mod(990003, 'NxC Thing', 'Gameplay', 70, 9, O)], [1, 2, 3].map(i => mod(990020 + i, 'NxT' + i, 'Gameplay', 20 - i, 12, R)));
   window.__gql = [];
   const answer = b => {
     const q = b.query, v = b.variables || {}, f = v.f || {};
@@ -116,6 +116,26 @@ try {
     Check (Yes 'document.querySelectorAll("#lib-list .lib-row").length === 2') 'library: filter by modder name'
     SetVal '#lib-q' '' 'input'
     Check (Yes '!!document.querySelector("[data-act=lib-filter][data-v=prob]")') 'library: a Problems filter'
+
+    # Discover: everyone with 3 mods or more on one line, the others in a box that opens all the authors
+    [void](Click '#nav [data-page=discover]')
+    Check (Yes '!!document.querySelector("#b-modders .mdr-strip.one .mdr[data-id=\"99000504\"]") && /^\+1 author$/.test(document.querySelector("#b-modders .mdr-more").textContent.trim())') 'discover: the modder with 3 mods on the line, the other in the box'
+    Check ((Js 'getComputedStyle(document.querySelector("#b-modders .mdr-strip.one")).flexWrap') -eq 'nowrap') 'discover: one line, never wrapped'
+    [void](Js 'document.getElementById("b-modders").style.width = "330px"')
+    Check (Yes 'document.querySelector("#b-modders .mdr[data-id=\"99000504\"]").hidden && /\+2 authors/.test(document.querySelector("#b-modders .mdr-more").textContent)') 'discover: a chip that does not fit joins the box'
+    [void](Js 'document.getElementById("b-modders").style.width = ""')
+    Check (Yes '!document.querySelector("#b-modders .mdr[data-id=\"99000504\"]").hidden') 'discover: back on the line when there is room'
+    [void](Click '#b-modders .mdr-more')
+    Check (Yes 'document.querySelectorAll("#pane .aus-row").length === 3 && location.hash === "#/discover/tool/authors"') 'authors: everyone behind your mods, with its own address'
+    Check ((Js '[...document.querySelectorAll("#pane .aus-row")].map(r => r.dataset.id).join()') -eq '99000504,99000501,99000502') 'authors: the most mods first'
+    Check (Yes '/Following/.test(document.querySelector("#pane .aus-row[data-id=\"99000501\"]").textContent) && document.querySelectorAll("#pane .aus-row[data-id=\"99000504\"] .aus-mod").length === 3') 'authors: the one you follow marked, the mods you have listed'
+    [void](Click '#pane .aus-row[data-id="99000501"]')
+    Check (Yes '/theTester/.test((document.querySelector("#pane h2") || {}).textContent || "")') 'authors: a click opens the modder'
+    [void](Click '#pane [data-act=pane-back]')
+    Check (Yes 'document.querySelectorAll("#pane .aus-row").length === 3') 'authors: back returns to the list'
+    [void](Click '#pane .aus-row[data-id="99000504"] .aus-mod')
+    Check (Yes '(document.querySelector("#pane h2") || {}).textContent === "NxT1"') 'authors: a mod name opens the mod'
+    [void](Click '#pane [data-act=pane-close]')
 
     # Reports: filter and group the mods of the last launch
     [void](Click '#nav [data-page=reports]'); [void](Click '[data-act=rep-tab][data-v=mods]'); [void](Click '[data-act=rep-mods][data-v=all]')

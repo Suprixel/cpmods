@@ -44,9 +44,12 @@ $stub = @'
   const real = window.fetch;
   // who made each mod (looked up after the check): no one, so the test stays off the network; a mod's details: UpA
   const json = o => Promise.resolve(new Response(JSON.stringify(o), { headers: { 'Content-Type': 'application/json' } }));
-  window.fetch = (u, o) => /\/api\/gql/.test(String(u)) && o && /legacyModsByDomain/.test(o.body) && /modFiles\(modId: 9101/.test(o.body) ? json({ data: { legacyModsByDomain: { nodes: [mod(9101)] }, modFiles: F.m9101 } })
+  const answer = (u, o) => /\/api\/gql/.test(String(u)) && o && /legacyModsByDomain/.test(o.body) && /modFiles\(modId: 9101/.test(o.body) ? json({ data: { legacyModsByDomain: { nodes: [mod(9101)] }, modFiles: F.m9101 } })
     : /\/api\/gql/.test(String(u)) && o && /legacyModsByDomain/.test(o.body) ? json({ data: { legacyModsByDomain: { nodes: [] } } })
-    : /\/api\/gql/.test(String(u)) && o && /modFiles/.test(o.body) ? json({ data: Object.fromEntries((JSON.parse(o.body).query.match(/m\d+(?=:)/g) || []).map(k => [k, F[k] || []])) }) : real(u, o); })();
+    : /\/api\/gql/.test(String(u)) && o && /modFiles/.test(o.body) ? json({ data: Object.fromEntries((JSON.parse(o.body).query.match(/m\d+(?=:)/g) || []).map(k => [k, F[k] || []])) }) : real(u, o);
+  // every Nexus query, to check what the update check asks for
+  window.__gq = [];
+  window.fetch = (u, o) => { if (/\/api\/gql/.test(String(u)) && o) window.__gq.push(JSON.parse(o.body).query); return answer(u, o); }; })();
 '@
 try {
     Connect-Cdp 9339; [void](Invoke-Cdp 'Runtime.enable'); [void](Invoke-Cdp 'Page.enable')
@@ -55,7 +58,7 @@ try {
     # the stub goes in before the Library opens: opening it starts a background check
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/settings' }); [void](WaitJs 'document.querySelector("#nav [data-page=library]")')
     [void](Js $stub)
-    Check ((Js 'String(window.fetch).includes("modFiles")') -eq $true) 'setup: Nexus answers stubbed in the page'
+    Check ((Js 'String(window.fetch).includes("__gq")') -eq $true) 'setup: Nexus answers stubbed in the page'
     [void](Click '#nav [data-page=library]'); [void](WaitJs '!!document.querySelector("#page [data-act=lib-updates]") && !document.querySelector("#page [data-act=lib-updates]").disabled')
     [void](Click '#page [data-act=lib-updates]')
     Check (BarHas '2 of 2 updates selected') 'check: Updates view with a bar, both updates selected'
@@ -66,6 +69,7 @@ try {
     Check ([bool](Js "(() => { const c = $rowA.querySelector('.chg'); return !!c && /What's new/i.test(c.innerText) && /v2/.test(c.innerText) && /Added a menu/.test(c.innerText) && c.querySelector('li.h').textContent === 'New features' && !!c.querySelector('a[href=""https://example.com/notes""]'); })()")) 'changelog: the new version with its heading, items and release notes link'
     Check ([bool](Js "(() => { const c = $rowA.querySelector('.chg'); return !/Fixed a crash|Old notes|Unrelated/.test(c.innerText) && !!c.querySelector('[data-act=chg-more]'); })()")) 'changelog: cut after 4 lines; not the installed version or another file'
     Check ([bool](Js "!$rowB.querySelector('.chg') && /no changelog from the author/.test($rowB.innerText)")) 'changelog: a mod without one says so quietly'
+    Check ([bool](Js '(() => { const q = window.__gq.filter(x => /m9103:/.test(x) || /changelogText/.test(x)), bulk = q.filter(x => /m9103:/.test(x)), cl = q.filter(x => /changelogText/.test(x)); return bulk.length > 0 && bulk.every(x => !/changelogText/.test(x)) && cl.length > 0 && cl.every(x => /m9101:/.test(x) && /m9102:/.test(x) && !/m9103:/.test(x)); })()')) 'check: changelogs asked only for the mods with an update'
     [void](Js "$rowA.querySelector('[data-act=chg-more]').click()")
     Check ([bool](WaitJs "/v1\.5/.test($rowA.querySelector('.chg').innerText) && /Fixed a crash/.test($rowA.querySelector('.chg').innerText) && !$rowA.querySelector('[data-act=chg-more]') && document.getElementById('paneBox').hidden")) 'changelog: Show all changes adds the version in between, the panel stays closed'
     Shot 'ui-updates-changelog.jpg'

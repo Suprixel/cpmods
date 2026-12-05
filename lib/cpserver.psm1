@@ -211,7 +211,8 @@ function Request-CpWindow($Shared, [switch]$IfClosed) {
     Open-CpWindow $Shared.port -Browser
 }
 
-# Everything Get-UiState reads; while unchanged, polls reuse the last JSON (~1 ms instead of ~60 ms)
+# Everything Get-UiState reads; while unchanged, polls reuse the last JSON (~4 ms instead of ~100 ms).
+# Job progress comes after the line break: when only that changed, only the jobs are serialized again (Get-UiStateCached)
 function Get-UiStateKey($Shared) {
     $p = Get-CpPaths
     $sb = [Text.StringBuilder]::new()
@@ -219,11 +220,14 @@ function Get-UiStateKey($Shared) {
     foreach ($f in (Join-Path $p.state 'mods.json'), (Join-Path $p.state 'settings.json'), (Join-Path $p.state 'bisect.json'), (Join-Path $p.state 'vanilla.json'), (Join-Path $p.state 'nexus.key'), (Join-Path $p.state 'profiles.json'), (Join-Path $p.root 'queue.json'), (Join-Path $p.app 'frameworks.json'), $p.downloads, (Join-Path $p.game 'bin\x64\Cyberpunk2077.exe'), $man) {
         if ($f) { [void]$sb.Append([IO.File]::GetLastWriteTimeUtc($f).Ticks).Append('|') }
     }
-    foreach ($j in @($Shared.jobs.Clone().Values)) { [void]$sb.Append("$($j.id):$($j.status):$($j.phase):$($j.done):$($j.total):$($j.detail):$($j.error):$($j.next)|") }
+    $jobs = @($Shared.jobs.Clone().Values)
+    foreach ($j in $jobs) { [void]$sb.Append("$($j.id):$($j.status)|") }
     [void]$sb.Append((@(Get-GameProcesses | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) -join ',')).Append('|')
-    $b = try { Get-BriefCached $Shared } catch { $null }
-    [void]$sb.Append((ConvertTo-Json -InputObject $b -Compress -Depth 4)).Append('|')
-    [void]$sb.Append((Get-Cached $Shared 'handler' 30 { Test-NxmHandler }))
+    # the launch summary only changes along with its own key
+    try { [void](Get-BriefCached $Shared) } catch { }
+    [void]$sb.Append("$($Shared.cache['brief'].k)").Append('|')
+    [void]$sb.Append((Get-Cached $Shared 'handler' 30 { Test-NxmHandler })).Append("`n")
+    foreach ($j in $jobs) { [void]$sb.Append("$($j.id):$($j.title):$($j.phase):$($j.done):$($j.total):$($j.detail):$($j.error):$($j.next):$($j.modId):$($j.fileId):$($j.cancel)|") }
     $sb.ToString()
 }
 
@@ -355,9 +359,7 @@ function Get-UiState($Shared) {
     $van = Get-VanillaState
     $launch = try { Get-BriefCached $Shared } catch { $null }
     $failed = foreach ($f in $s.failed) { [ordered]@{ name = $f.meta.name; archive = [IO.Path]::GetFileName("$($f.archive)"); error = $f.error; at = $f.at; modId = $f.meta.modId } }
-    $jobs = foreach ($j in @($Shared.jobs.Clone().Values)) {
-        [ordered]@{ id = $j.id; kind = $j.kind; title = $j.title; status = $j.status; phase = $j.phase; total = $j.total; done = $j.done; detail = $j.detail; error = $j.error; next = $j.next; started = $j.started; finished = $j.finished; modId = $j.modId; fileId = $j.fileId; cancel = [bool]$j.cancel }
-    }
+    $jobs = Get-UiJobs $Shared
     # not while a job runs: it may hold the lock, and its changes must not count as known good (the job's end rebuilds the state)
     if ($Shared.cleanDue -and -not @($jobs | Where-Object { $_.status -eq 'running' }).Count) { $v = $Shared.cleanDue; $Shared.cleanDue = $null; try { Save-CleanRestorePoint $v } catch { } }
     [ordered]@{
@@ -381,6 +383,32 @@ function Get-UiState($Shared) {
         bisect     = $(try { Get-BisectState } catch { $null })
         vanilla    = $(if ($van) { [ordered]@{ started = $van.started; seen = [bool]$van.gameSeen; parked = @($van.moves | Where-Object { $_.done }).Count } } else { $null })
     }
+}
+
+function Get-UiJobs($Shared) {
+    foreach ($j in @($Shared.jobs.Clone().Values)) {
+        [ordered]@{ id = $j.id; kind = $j.kind; title = $j.title; status = $j.status; phase = $j.phase; total = $j.total; done = $j.done; detail = $j.detail; error = $j.error; next = $j.next; started = $j.started; finished = $j.finished; modId = $j.modId; fileId = $j.fileId; cancel = [bool]$j.cancel }
+    }
+}
+
+# The page's copy of the state, rebuilt only when an input changed (or after 10 min, for anything the key misses).
+# Job progress alone (every second of a download) reuses the rest and serializes only the jobs
+function Get-UiStateCached($Shared) {
+    $k = Get-UiStateKey $Shared
+    $now = [datetime]::UtcNow
+    $c = $Shared.cache['ui']
+    if ($c -and $c.k -eq $k -and ($now - $c.t).TotalSeconds -le 600) { return $c }
+    $kb = $k.Substring(0, $k.IndexOf("`n"))
+    $b = $Shared.cache['uibase']
+    if (-not $b -or $b.k -ne $kb -or ($now - $b.t).TotalSeconds -gt 600) {
+        $st = Get-UiState $Shared; $st.Remove('jobs')
+        $b = @{ k = $kb; t = $now; json = ConvertTo-Json -InputObject $st -Depth 12 -Compress }
+        $Shared.cache['uibase'] = $b
+    }
+    $json = $b.json.Substring(0, $b.json.Length - 1) + ',"jobs":' + (ConvertTo-Json -InputObject @(Get-UiJobs $Shared) -Depth 4 -Compress) + '}'
+    $c = @{ k = $k; t = $now; json = $json; sig = [Convert]::ToHexString([Security.Cryptography.SHA1]::HashData([Text.Encoding]::UTF8.GetBytes($json))).Substring(0, 16) }
+    $Shared.cache['ui'] = $c
+    $c
 }
 
 # Starts the game through Steam or the exe; saves are copied first when the mod setup changed since the last copy
@@ -424,14 +452,8 @@ function Invoke-CpRequest {
             'GET /api/ping' { Send-Json $Ctx @{ ok = $true; pid = $PID } }
             'GET /api/state' {
                 $Shared.lastUi = [datetime]::UtcNow
-                # rebuilt only when an input changed (or after 60 s); unchanged since the client's copy: tiny reply
-                $k = Get-UiStateKey $Shared
-                $c = $Shared.cache['ui']
-                if (-not $c -or $c.k -ne $k -or ([datetime]::UtcNow - $c.t).TotalSeconds -gt 60) {
-                    $json = ConvertTo-Json -InputObject (Get-UiState $Shared) -Depth 12 -Compress
-                    $c = @{ k = $k; t = [datetime]::UtcNow; json = $json; sig = [Convert]::ToHexString([Security.Cryptography.SHA1]::HashData([Text.Encoding]::UTF8.GetBytes($json))).Substring(0, 16) }
-                    $Shared.cache['ui'] = $c
-                }
+                # unchanged since the client's copy: tiny reply
+                $c = Get-UiStateCached $Shared
                 if ($q['have'] -eq $c.sig) { Send-Json $Ctx "{`"same`":true,`"sig`":`"$($c.sig)`"}" }
                 else { Send-Json $Ctx ($c.json.Substring(0, $c.json.Length - 1) + ",`"sig`":`"$($c.sig)`"}") }
             }
