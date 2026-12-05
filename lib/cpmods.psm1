@@ -1,7 +1,7 @@
 # cpmods core: game state, tracked install/remove, frameworks, Nexus API
 $ErrorActionPreference = 'Stop'
 
-$script:AppVersion = '1.15.2'
+$script:AppVersion = '1.15.3'
 # App: the program files. Root: the data (config, state, downloads, backups). They share a folder in a git or older copy
 # (config.json beside the program); an installed copy keeps data in %LOCALAPPDATA%\cpmods, so an update can swap the app folder whole
 $script:App = Split-Path -Parent $PSScriptRoot
@@ -93,8 +93,12 @@ function Get-7z {
 function Expand-ModArchive([string]$Archive, [string]$Dest) {
     $z = Get-7z
     if ($z) {
-        $o = & $z x -y "-o$Dest" -- $Archive 2>&1
-        if ($LASTEXITCODE -ne 0) { throw "Extraction failed ($LASTEXITCODE): $(($o | Select-Object -Last 3) -join ' ')" }
+        # -p: an empty password, so a protected archive fails at once instead of waiting for a password nobody can type
+        $o = & $z x -y -p "-o$Dest" -- $Archive 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            if ("$o" -match 'Wrong password') { throw "$([IO.Path]::GetFileName($Archive)) is protected by a password, which cpmods cannot open." }
+            throw "Extraction failed ($LASTEXITCODE): $(($o | Select-Object -Last 3) -join ' ')"
+        }
         return
     }
     if ([IO.Path]::GetExtension($Archive) -ieq '.zip') { Expand-Archive -LiteralPath $Archive -DestinationPath $Dest -Force; return }
@@ -106,8 +110,8 @@ function Get-ArchiveFileList([string]$Archive) {
     $out = [Collections.Generic.List[object]]::new()
     $z = Get-7z
     if ($z) {
-        $lines = & $z l -slt -- $Archive 2>&1
-        if ($LASTEXITCODE -ne 0) { throw "Cannot read archive: $([IO.Path]::GetFileName($Archive))" }
+        $lines = & $z l -slt -p -- $Archive 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Cannot read archive: $([IO.Path]::GetFileName($Archive))$(if ("$lines" -match 'Wrong password') { ' (protected by a password)' })" }
         # the block before the ----- line describes the archive itself
         $body = $false; $cur = $null
         foreach ($ln in $lines) {
@@ -437,6 +441,12 @@ function Merge-JsonText([string]$Base, [string]$Ours, [string]$Theirs) {
     $m = Merge-Value (ConvertFrom-Json $Base @p) (ConvertFrom-Json $Ours @p) (ConvertFrom-Json $Theirs @p) ''
     [ordered]@{ text = (ConvertTo-Json -InputObject $m.v -Depth 100); clashes = @($clash | Select-Object -Unique) }
 }
+# when a mod was installed, as a date: mods.json gives [datetime] back and a new record holds ISO text, and as text
+# "12/20/2026" would sort after "01/10/2027"
+function Get-InstallTime($M) { try { [datetime]$M.installed } catch { [datetime]::MinValue } }
+# a file a mod installed was written again later: installed copies keep the archive's (older) time; the minute covers
+# a combined copy, written up to a second after the install time (stored in whole seconds)
+function Test-ChangedSinceInstall($M, [string]$Path) { $fi = [IO.FileInfo]::new($Path); $fi.Exists -and $fi.LastWriteTime -gt (Get-InstallTime $M).AddMinutes(1) }
 # the original game file of a path some mod replaced (its vanilla backup), or $null
 function Get-BaseCopy($S, [string]$Rel) {
     foreach ($m in $S.mods) { if (@($m.backups) -contains $Rel) { $p = Join-Path $script:BkDir (Join-Path (Get-SafeName $m.name) $Rel); if (Test-Path -LiteralPath $p) { return $p } } }
@@ -446,9 +456,9 @@ function Get-BaseCopy($S, [string]$Rel) {
 # Old on top: the copy it replaced (saved, or from the other mod's download); Old below a combined copy: the other mod's own copy
 function Get-CopyWithout($S, $Old, [string]$Rel, [string]$Tmp) {
     $disk = Join-Path $script:Game $Rel
-    $next = @($S.mods | Where-Object { -not [object]::ReferenceEquals($_, $Old) -and @($_.files) -contains $Rel } | Sort-Object { "$($_.installed)" }) | Select-Object -Last 1
+    $next = @($S.mods | Where-Object { -not [object]::ReferenceEquals($_, $Old) -and @($_.files) -contains $Rel } | Sort-Object { Get-InstallTime $_ }) | Select-Object -Last 1
     if (-not $next) { return $disk }
-    $onTop = "$($Old.installed)" -gt "$($next.installed)"
+    $onTop = (Get-InstallTime $Old) -gt (Get-InstallTime $next)
     if ($onTop -and (@($Old.under) | Where-Object { $_ -and $_.path -eq $Rel -and $_.owner -eq $next.name })) {
         $bk = Join-Path $script:BkDir (Join-Path (Get-SafeName $Old.name) $Rel)
         if (Test-Path -LiteralPath $bk) { return $bk }
@@ -478,12 +488,12 @@ function Remove-ModCore($S, $M, [switch]$Purge) {
     foreach ($rel in @($M.files)) {
         $dest = Join-Path $script:Game $rel
         $bk = Join-Path $script:BkDir (Join-Path $safe $rel)
-        $owners = @($others | Where-Object { @($_.files) -contains $rel } | Sort-Object { "$($_.installed)" })
-        $waiting = @($others | Where-Object { @($_.keepOthers) -contains $rel } | Sort-Object { "$($_.installed)" })
+        $owners = @($others | Where-Object { @($_.files) -contains $rel } | Sort-Object { Get-InstallTime $_ })
+        $waiting = @($others | Where-Object { @($_.keepOthers) -contains $rel } | Sort-Object { Get-InstallTime $_ })
         $next = if ($owners) { $owners[-1] } elseif ($waiting) { $waiting[-1] } else { $null }
         if ($next) { $heir[$rel] = $next }
         # the copy on disk belongs to whichever owner installed last
-        if ($owners -and "$($M.installed)" -lt "$($owners[-1].installed)") {
+        if ($owners -and (Get-InstallTime $M) -lt (Get-InstallTime $owners[-1])) {
             # the copy in use was combined with this mod's changes: the mod on top gets its own copy back
             if (@($next.merged) -contains $rel) { if (-not $fetch.ContainsKey($next.name)) { $fetch[$next.name] = [Collections.Generic.List[string]]::new() }; $fetch[$next.name].Add($rel) }
             else { Write-Note "  kept (the copy of $($next.name) is in use): $rel" DarkGray }
@@ -521,8 +531,10 @@ function Remove-ModCore($S, $M, [switch]$Purge) {
         $dest = Join-Path $script:Game $rel
         $bk = Join-Path $script:BkDir (Join-Path $safe $rel)
         if (@($M.backups) -contains $rel) {
-            # a base game file: never deleted, even when its saved original is gone
-            if (Test-Path -LiteralPath $bk) { Copy-Item -LiteralPath $bk -Destination $dest -Force }
+            # a base game file: never deleted, even when its saved original is gone. Written after the install
+            # (a game update or Verify integrity), it is newer than the saved original: it stays
+            if (Test-ChangedSinceInstall $M $dest) { Write-Note "  kept $rel (changed after this mod was installed, by a game update or by hand; Steam 'Verify integrity' restores the original)" DarkYellow }
+            elseif (Test-Path -LiteralPath $bk) { Copy-Item -LiteralPath $bk -Destination $dest -Force }
             else { Write-Note "  kept $rel (its original game file copy is missing; Steam 'Verify integrity' restores the original)" Yellow }
         }
         elseif (Test-Path -LiteralPath $dest) { if ($M.adopted) { Remove-ToRecycleBin $dest } else { Remove-Item -LiteralPath $dest -Force } }
@@ -583,7 +595,7 @@ function Install-ModArchive {
             foreach ($e in $map) {
                 $dest = Join-Path $script:Game $e.Rel
                 if ($keep -contains $e.Rel) { Write-Note "  kept the other mod's copy: $($e.Rel)" DarkYellow; continue }
-                $owners = @($s.mods | Where-Object { @($_.files) -contains $e.Rel } | Sort-Object { "$($_.installed)" })
+                $owners = @($s.mods | Where-Object { @($_.files) -contains $e.Rel } | Sort-Object { Get-InstallTime $_ })
                 if ($owners) {
                     Write-Note "  overwrites file from $($owners.name -join ', '): $($e.Rel)" DarkYellow
                     # the replaced copy comes back when this mod is removed, without reading the other download again

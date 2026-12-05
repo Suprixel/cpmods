@@ -233,7 +233,9 @@ try {
     New-Item -ItemType Directory -Force "$cetDir\mods\ModX" | Out-Null
     $now = Get-Date; $ts = { param($d) $d.ToString('yyyy-MM-dd HH:mm:ss') }
     "[$(& $ts $now)] CET version v1.0.0" | Set-Content "$cetDir\cyber_engine_tweaks.log"
+    # the second old line makes the reader rewind to it (not to the top); the unstamped line after it is still old
     @("[$(& $ts $now.AddDays(-1))] [1] init.lua:5: attempt to index a nil value", 'stack traceback:', "`tinit.lua:5: in function <init.lua:1>",
+        "[$(& $ts $now.AddHours(-1))] [1] init.lua:9: old error", "`told detail: could not load",
         "[$(& $ts $now)] [1] init.lua:87: attempt to index field 'x' (a nil value)", 'stack traceback:', "`tinit.lua:87: in function <init.lua:78>") | Set-Content "$cetDir\mods\ModX\ModX.log"
     $ce = @((Read-CetSession $now.AddMinutes(-1) $now.AddMinutes(5)).errors)
     Check ($ce.Count -eq 1 -and $ce[0].text -eq "init.lua:87: attempt to index field 'x' (a nil value)" -and $ce[0].log -like '*mods\ModX\ModX.log') "T19 only this session's error: $(($ce | ForEach-Object { $_.text }) -join ' | ')"
@@ -698,6 +700,17 @@ try {
         Copy-Item "$rq\Cyberpunk2077-20261201-120000-1-1" "$rq\Cyberpunk2077-20261201-130000-2-2" -Recurse
         $c2 = @(Get-CrashList)
         Check ($c2.Count -eq 2 -and $c2[0].id -like '*130000*' -and $c2[0].same -eq 1) "T45 a new crash is not hidden by the cached list ($($c2.Count))"
+        # a damaged dump (module name longer than the file): no result and no buffer of that size
+        $bad = $md.Clone(); [BitConverter]::GetBytes([uint32]0x30000000).CopyTo($bad, 168); [IO.File]::WriteAllBytes("$Sb\bad.dmp", $bad)
+        $a0 = [GC]::GetTotalAllocatedBytes($false); $bd = Read-MiniDump "$Sb\bad.dmp"; $mb = ([GC]::GetTotalAllocatedBytes($false) - $a0) / 1MB
+        Check ($null -eq $bd -and $mb -lt 50) "T45 damaged dump: no result, $([int]$mb) MB allocated"
+        # a crash folder the game is still writing (no report.txt yet) is read again once its texts are there
+        $young = "$rq\Cyberpunk2077-$((Get-Date).ToString('yyyyMMdd-HHmmss'))-3-3"
+        New-Item -ItemType Directory -Force $young | Out-Null; [IO.File]::WriteAllBytes("$young\Cyberpunk2077.dmp", $md)
+        $c3 = @(Get-CrashList)
+        'Message: written later' | Set-Content "$young\stacktrace.txt"; 'x' | Set-Content "$young\report.txt"
+        $c4 = @(Get-CrashList)
+        Check ($c3.Count -eq 3 -and -not $c3[0].message -and $c4[0].message -eq 'written later') "T45 a half-written crash is read again: '$($c4[0].message)'"
     }
     finally { $env:LOCALAPPDATA = $lad }
 
@@ -713,6 +726,50 @@ try {
     Add-CpRdarType
     $ovr = [CpRdar]::Overlaps([string[]]@("$rd\a.archive", "$rd\b.archive", "$rd\c.archive"), [string[]]@('a.archive', 'b.archive', 'c.archive'), [string[]]@('ModA', 'ModB', 'moda'))
     Check ($ovr.Assets -eq 4 -and $ovr.Counts.Count -eq 2 -and $ovr.Counts['a.archive|b.archive'] -eq 2 -and $ovr.Counts['b.archive|c.archive'] -eq 1 -and (@($ovr.Samples['a.archive|b.archive']) -join ',') -eq '2,3') "T46 pairs: $(@($ovr.Counts.Keys | ForEach-Object { "$_=$($ovr.Counts[$_])" }) -join ' '), assets $($ovr.Assets)"
+    # no archive installed at all: the check still runs (Nexus details prefilled: no network)
+    $am = "$g\archive\pc\mod"; $had = Test-Path $am
+    if ($had) { Rename-Item $am 'mod-off' }
+    try {
+        $nxc = @{}; foreach ($m in (Get-State).mods) { if ($m.modId) { $nxc[[int]$m.modId] = @{} } }
+        $cz = Test-ModCompat -Loaded @{} -NxCache $nxc
+        Check ($cz.archives -eq 0 -and $cz.assets -eq 0) "T46 no archives: $($cz.archives) archives, $($cz.assets) assets"
+    }
+    catch { Check $false "T46 no archives: $($_.Exception.Message)" }
+    finally { if ($had) { Rename-Item "$g\archive\pc\mod-off" 'mod' } }
+
+    Write-Host '--- T47: a shared file across a new year: the mod installed in January is still the one on top'
+    $yf = 'r6\config\yearfile.xml'
+    Install-ModArchive (New-TestMod 'ModY1' @{ $yf = 'Y1' }) (& $meta 'ModY1') | Out-Null
+    Install-ModArchive (New-TestMod 'ModY2' @{ $yf = 'Y2' }) (& $meta 'ModY2') | Out-Null
+    $st = Get-State; ($st.mods | Where-Object name -eq 'ModY1').installed = '2026-12-20T10:00:00'; ($st.mods | Where-Object name -eq 'ModY2').installed = '2027-01-10T09:00:00'; Save-State $st
+    Remove-InstalledMod 'ModY2'
+    Check ((& $cont $yf) -eq 'Y1') "T47 removing the January mod gives the file back to the December one: $(& $cont $yf)"
+    Remove-InstalledMod 'ModY1'
+
+    Write-Host '--- T48: a base game file a game update rewrote after the install stays (not swapped for the older original)'
+    $bf = 'r6\config\patched.xml'
+    'OLD GAME' | Set-Content "$g\$bf" -NoNewline
+    Install-ModArchive (New-TestMod 'ModPt' @{ $bf = 'MOD' }) (& $meta 'ModPt') | Out-Null
+    $st = Get-State; ($st.mods | Where-Object name -eq 'ModPt').installed = (Get-Date).AddHours(-2).ToString('s'); Save-State $st
+    'NEW GAME' | Set-Content "$g\$bf" -NoNewline
+    [void](Start-VanillaSession); $inVan = & $cont $bf; [void](Restore-VanillaSession)
+    Remove-InstalledMod 'ModPt'
+    Check ($inVan -eq 'NEW GAME' -and (& $cont $bf) -eq 'NEW GAME') "T48 the newer game file stays: launch without mods '$inVan', after removal '$(& $cont $bf)'"
+
+    Write-Host '--- T49: a password-protected archive fails at once instead of waiting for a password'
+    $z7 = Get-7z
+    if ($z7) {
+        $pw = Join-Path $Sb 'pw'; New-Item -ItemType Directory -Force $pw | Out-Null; 'x' | Set-Content "$pw\a.txt"
+        & $z7 a -pSECRET "$pw\enc.7z" "$pw\a.txt" | Out-Null
+        # an open, silent input like the hidden server's: without -p, 7-Zip waits on it for the password
+        $psi = [Diagnostics.ProcessStartInfo]::new((Get-PwshPath), "-NoProfile -Command `"Import-Module '$Sb\lib\cpmods.psm1' -DisableNameChecking; try { Expand-ModArchive '$pw\enc.7z' '$pw\out'; 'no error' } catch { `$_.Exception.Message }`"")
+        $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true
+        $pr = [Diagnostics.Process]::Start($psi)
+        $done = $pr.WaitForExit(30000); if (-not $done) { $pr.Kill($true) }
+        $msg = if ($done) { $pr.StandardOutput.ReadToEnd().Trim() } else { 'still waiting after 30 s' }
+        Check ($done -and $msg -match 'password') "T49 protected archive: $msg"
+    }
+    else { Write-Host 'T49 skipped: no 7-Zip' }
 
     Write-Host '--- T33: the server refuses requests without the token, from another host or another web page'
     Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'server.ps1') $Sb; Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'ui') $Sb -Recurse
