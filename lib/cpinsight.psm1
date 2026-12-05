@@ -55,8 +55,12 @@ function Get-ModKinds($Files) {
 }
 
 # file / folder / file name -> owning mod, for attributing log lines and crash modules
+$script:OwnerMaps = $null
 function Get-OwnerMaps($S) {
-    $file = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+    # the same mods and files as last time: the same maps (callers only read them; ~100 ms to build for 1,600 files)
+    $key = @(foreach ($m in $S.mods) { $m.name; $m.files }) -join "`n"
+    if ($script:OwnerMaps -and $script:OwnerMaps.k -ceq $key) { return $script:OwnerMaps.v }
+    $file =[Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
     $dir = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
     $leaf = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($m in $S.mods) {
@@ -71,7 +75,9 @@ function Get-OwnerMaps($S) {
             while ($p -and -not $dir.ContainsKey($p)) { $dir[$p] = $m.name; $p = [IO.Path]::GetDirectoryName($p) }
         }
     }
-    [ordered]@{ file = $file; dir = $dir; leaf = $leaf }
+    $v = [ordered]@{ file = $file; dir = $dir; leaf = $leaf }
+    $script:OwnerMaps = @{ k = $key; v = $v }
+    $v
 }
 function Get-RelGamePath([string]$Full) {
     $g = (Get-CpPaths).game
@@ -357,6 +363,8 @@ function Read-MiniDumpView($b, [long]$Size) {
         $end = $base + [uint64]$b.ReadUInt32($o + 8)
         $nr = [int]$b.ReadUInt32($o + 20)
         $len = [int]$b.ReadUInt32($nr)
+        # a damaged or half-written dump: no buffer bigger than the file
+        if ([long]$nr + 4 + $len -gt $Size) { return $null }
         $nb = [byte[]]::new($len); [void]$b.ReadArray([long]$nr + 4, $nb, 0, $len)
         $mods.Add([pscustomobject]@{ base = $base; end = $end; path = [Text.Encoding]::Unicode.GetString($nb) })
         if ($base -lt $lo) { $lo = $base }; if ($end -gt $hi) { $hi = $end }
@@ -570,10 +578,12 @@ function Get-CrashList([int]$Max = 12, $Maps) {
     $cache = @{}
     if (Test-Path -LiteralPath $cf) { try { $cache = Read-JsonFile $cf } catch { $cache = @{} } }
     if ($cache -isnot [Collections.IDictionary]) { $cache = @{} }
-    $dirty = $false
+    $dirty = $false; $partial = $false
     foreach ($f in $folders) {
         if ($cache.Contains($f.id) -and $cache[$f.id].v -eq 4) { continue }
         $info = [ordered]@{ v = 4; id = $f.id; time = ConvertTo-Iso $f.time }
+        # the game writes the dump, then the texts, ~1.3 s after the folder: a young folder without report.txt is read again
+        if (-not [IO.File]::Exists((Join-Path $f.dir 'report.txt')) -and ((Get-Date) - $f.time).TotalMinutes -lt 2) { $info.v = 0; $partial = $true }
         $txt = try { Read-CrashText $f.dir } catch { $null }
         if ($txt) { foreach ($k in $txt.Keys) { $info[$k] = $txt[$k] } }
         $dmp = Get-FirstEntry $f.dir '*.dmp' -File
@@ -664,7 +674,7 @@ function Get-CrashList([int]$Max = 12, $Maps) {
         if ($c.signature) { $c.same = @($list | Where-Object { $_.signature -eq $c.signature }).Count - 1 }
         $c.sameKind = @($list | Where-Object { $_.kind -eq $c.kind }).Count - 1
     }
-    $script:CrashLists[$Max] = @{ k = $key; v = $list }
+    if (-not $partial) { $script:CrashLists[$Max] = @{ k = $key; v = $list } }
     $list
 }
 #endregion
@@ -1414,9 +1424,10 @@ function Test-ModCompat([hashtable]$Loaded, [hashtable]$NxCache) {
         $rel = [IO.Path]::GetRelativePath($game, $a.FullName).ToLower()
         $label[$a.Name] = if ($owner.ContainsKey($rel)) { $owner[$rel][0] } else { "$($a.Name) (not managed by cpmods)" }
     }
-    # shared asset hashes per pair of archives (tens of thousands of hashes: counted in compiled code)
+    # shared asset hashes per pair of archives (tens of thousands of hashes: counted in compiled code);
+    # lists built by a pipeline: @($archives.Name) of no archives is one empty name, not an empty list
     Add-CpRdarType
-    $ovr = [CpRdar]::Overlaps([string[]]@($archives.FullName), [string[]]@($archives.Name), [string[]]@($archives | ForEach-Object { $label[$_.Name] }))
+    $ovr = [CpRdar]::Overlaps([string[]]@($archives | ForEach-Object FullName), [string[]]@($archives | ForEach-Object Name), [string[]]@($archives | ForEach-Object { $label[$_.Name] }))
     $ov = $ovr.Counts
     $ovH = $ovr.Samples
     # which base game archive each shared asset comes from tells what kind of content the two mods fight over

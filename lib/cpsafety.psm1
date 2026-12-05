@@ -547,10 +547,16 @@ function Start-VanillaSession {
     $s = Get-State
     # base game files a mod replaced: the original copy goes in while the mod's copy is set aside
     $orig = @{}
-    foreach ($m in $s.mods) { foreach ($b in @($m.backups)) { $bp = Join-Path $p.root (Join-Path 'backup' (Join-Path (Get-SafeName $m.name) $b)); if (Test-Path -LiteralPath $bp) { $orig["$b".ToLower()] = $bp } } }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($m in $s.mods) {
+        foreach ($b in @($m.backups)) {
+            # written again since the install (a game update): already the game's own, newer file, so it stays in place
+            if (Test-ChangedSinceInstall $m (Join-Path $g $b)) { [void]$seen.Add("$b"); continue }
+            $bp = Join-Path $p.root (Join-Path 'backup' (Join-Path (Get-SafeName $m.name) $b)); if (Test-Path -LiteralPath $bp) { $orig["$b".ToLower()] = $bp }
+        }
+    }
     $moves = [Collections.Generic.List[object]]::new()
     foreach ($d in $script:VanillaDirs) { if (Test-Path -LiteralPath (Join-Path $g $d) -PathType Container) { $moves.Add([ordered]@{ rel = $d; dir = $true; orig = $null; done = $false }) } }
-    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($f in @($script:VanillaFiles) + @($s.mods | ForEach-Object { @($_.files) })) {
         $f = "$f"
         if (-not $f -or -not $seen.Add($f)) { continue }
