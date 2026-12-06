@@ -97,7 +97,7 @@ try {
     Press $inCard $gap
     Check ((Js '!document.getElementById("paneBox").hidden') -eq $true) 'panel: a press in a card released on the background keeps it open'
     Press $gap
-    Check ((WaitJs 'document.getElementById("paneBox").hidden') -eq $true) 'panel: a click on the page background closes it'
+    Check ((WaitJs 'document.getElementById("paneBox").hidden') -eq $true) 'panel: a click on the page background closes it, even with text still selected'
     Check ([bool](Js '/Last launch/.test(document.querySelector(".gm-foot").innerText)')) 'game: last launch links to the report'
     Shot 'ui-game.jpg'
     # patch day: a banner on the other pages until Done
@@ -142,6 +142,16 @@ try {
     [void](Js '(() => { const i = document.querySelector("input[name=bg][value=white]"); i.checked = true; i.dispatchEvent(new Event("change", { bubbles: true })); })()'); Start-Sleep -Milliseconds 900
     Check ((Js 'document.documentElement.getAttribute("data-bg")') -eq 'white' -and (Js 'getComputedStyle(document.body).backgroundColor') -eq 'rgb(238, 240, 243)') 'appearance: White applies'
     Check ((Prefs).bg -eq 'white' -and (Prefs).themeVars.'--surface' -eq '#ffffff') 'appearance: background saved for the first paint'
+    $cv = { param($v) Js "getComputedStyle(document.documentElement).getPropertyValue('$v').trim()" }
+    Check ((& $cv '--role-author') -eq '#5b3cc4' -and (& $cv '--role-new') -eq '#12784a' -and (& $cv '--bad-fg') -eq '#b02a23') 'appearance: White uses dark author, new-version and danger colors'
+    $theme = { param($v) [void](Js "(() => { const i = document.querySelector('input[name=theme][value=$v]'); i.checked = true; i.dispatchEvent(new Event('change', { bubbles: true })); })()"); Start-Sleep -Milliseconds 900 }
+    & $theme 'red'
+    Check ((& $cv '--bad') -eq '#c3552c' -and (& $cv '--bad-fg') -eq '#af4823') 'appearance: a red accent moves danger to orange-red (white)'
+    [void](Js '(() => { const i = document.querySelector("input[name=bg][value=match]"); i.checked = true; i.dispatchEvent(new Event("change", { bubbles: true })); })()'); Start-Sleep -Milliseconds 900
+    Check ((& $cv '--bad') -eq '#f0835c' -and (Prefs).themeVars.'--bad-bg' -eq '#291a14') 'appearance: a red accent moves danger to orange-red (dark), saved for the first paint'
+    & $theme 'yellow'
+    Check ((& $cv '--bad') -eq '#f0645d' -and -not (Prefs).themeVars) 'appearance: yellow keeps the default danger red'
+    [void](Js '(() => { const i = document.querySelector("input[name=bg][value=white]"); i.checked = true; i.dispatchEvent(new Event("change", { bubbles: true })); })()'); Start-Sleep -Milliseconds 900
     [void](Js 'document.querySelector("[data-bg-opt]").scrollIntoView({ block: "start" })'); Start-Sleep -Milliseconds 300
     Shot 'ui-look-white.jpg'
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/reports' }); [void](WaitJs '/Check ModR2/.test((document.getElementById("rep-body") || {}).innerText || "")' 15000)

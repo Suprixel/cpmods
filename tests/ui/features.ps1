@@ -119,16 +119,16 @@ try {
     # layout settings
     [void](Act 'look' @{ k = 'nav'; v = 'top' })
     Check (Yes 'document.documentElement.getAttribute("data-nav") === "top" && getComputedStyle(document.querySelector(".side")).flexDirection === "row"') 'layout: navigation on top'
-    [void](Act 'look' @{ k = 'corners'; v = 'angular' }); [void](Act 'look' @{ k = 'tint'; v = 'vivid' })
-    Check (Yes 'document.documentElement.getAttribute("data-corners") === "angular" && document.documentElement.getAttribute("data-tint") === "vivid" && getComputedStyle(document.querySelector(".card")).clipPath !== "none"') 'layout: angular corners, vivid colors'
+    [void](Act 'look' @{ k = 'tint'; v = 'vivid' }); [void](Act 'look' @{ k = 'corners'; v = 'angular' })
+    Check (Yes 'document.documentElement.getAttribute("data-tint") === "vivid" && !document.documentElement.hasAttribute("data-corners")') 'layout: vivid colors (the old corners choice is gone)'
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/settings' }); [void](WaitJs '!!document.querySelector("#set-q")')
-    Check (Yes 'document.documentElement.getAttribute("data-nav") === "top" && document.documentElement.getAttribute("data-corners") === "angular"') 'layout: kept after a reload (applied before the first paint)'
-    [void](TypeIn '#set-q' 'corners')
-    Check (Yes '!!document.querySelector("[data-act=look][data-k=corners][data-v=angular].on") && !!document.querySelector("select[data-look=zoom]")') 'layout: Settings shows the Layout rows'
+    Check (Yes 'document.documentElement.getAttribute("data-nav") === "top" && document.documentElement.getAttribute("data-tint") === "vivid"') 'layout: kept after a reload (applied before the first paint)'
+    [void](TypeIn '#set-q' 'strength')
+    Check (Yes '!!document.querySelector("[data-act=look][data-k=tint][data-v=vivid].on") && !!document.querySelector("select[data-look=zoom]") && !document.querySelector("[data-k=corners]")') 'layout: Settings shows the Layout rows'
     [void](TypeIn '#set-q' 'minimized')
     Check (Yes '!!document.querySelector("select[data-perf=park]") && !!document.querySelector("[data-perf=cv]")') 'settings: close-when-minimized and off-screen rows'
-    [void](Act 'look' @{ k = 'nav'; v = 'side' }); [void](Act 'look' @{ k = 'corners'; v = 'rounded' }); [void](Act 'look' @{ k = 'tint'; v = 'normal' })
-    Check (Yes '!document.documentElement.hasAttribute("data-nav") && !document.documentElement.hasAttribute("data-corners") && !document.documentElement.hasAttribute("data-tint")') 'layout: back to the defaults'
+    [void](Act 'look' @{ k = 'nav'; v = 'side' }); [void](Act 'look' @{ k = 'tint'; v = 'normal' })
+    Check (Yes '!document.documentElement.hasAttribute("data-nav") && !document.documentElement.hasAttribute("data-tint")') 'layout: back to the defaults'
 
     # update window
     [void](Js $blame)
