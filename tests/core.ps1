@@ -839,6 +839,14 @@ try {
     Check ((Test-EditText 'a.xml' '<a>') -and -not (Test-EditText 'a.xml' '<a/>') -and -not (Test-EditText 'a.json' '{}') -and -not (Test-EditText 'a.ini' 'x')) 'T51 Test-EditText: XML/JSON strict, INI left to the page'
     Remove-InstalledMod 'ModF'
 
+    Write-Host '--- T53: a file another process is reading is still replaced whole (the swap is tried again)'
+    $af = Join-Path $Sb 'atomic.json'; '{"old":1}' | Set-Content $af -NoNewline
+    $holder = Start-Process (Get-Command pwsh).Source -ArgumentList '-NoProfile', '-Command', "`$f = [IO.File]::Open('$af', 'Open', 'Read', 'Read'); Start-Sleep -Milliseconds 900; `$f.Dispose()" -PassThru -WindowStyle Hidden
+    for ($i = 0; $i -lt 50; $i++) { try { [IO.File]::Open($af, 'Open', 'ReadWrite', 'None').Dispose(); Start-Sleep -Milliseconds 100 } catch { break } }
+    $threw = try { Write-TextAtomic $af '{"new":2}'; $false } catch { $_.Exception.Message }
+    $holder.WaitForExit(5000) | Out-Null
+    Check (-not $threw -and (Get-Content $af -Raw | ConvertFrom-Json).new -eq 2 -and -not (Get-ChildItem "$af.*.tmp" -ErrorAction SilentlyContinue)) "T53 written after the reader let go, no temp file left ($threw)"
+
     Write-Host '--- T33: the server refuses requests without the token, from another host or another web page'
     Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'server.ps1') $Sb; Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'ui') $Sb -Recurse
     $env:CPMODS_NOLAUNCH = '1'

@@ -95,6 +95,16 @@ try {
     Check ((Get-Content "$Sb\game\bin\x64\plugins\cyber_engine_tweaks\mods\ModF\settings.json" -Raw) -eq '{"setting":2}') 'editor: the file on disk changed'
     [void](Click '#pane [data-act=cfg-undo]')
     Check (Yes '/"setting":1/.test(document.getElementById("cfg-text").value)') 'editor: put back the previous version'
+    # typed but not saved: closing keeps the text (with a warning) until the file opens again
+    [void](TypeIn '#cfg-text' '{"setting":3}')
+    [void](Key 'Escape')
+    Check (Yes '!document.getElementById("cfg-text") && /Not saved yet/.test(document.getElementById("toasts").innerText)') 'editor: closing with typed changes warns'
+    [void](Act 'cfg-open' @{ name = 'ModF' })
+    Check (Yes '(document.getElementById("cfg-text") || {}).value === "{\"setting\":3}" && !document.getElementById("cfg-save").disabled') 'editor: the typed changes come back, not saved yet'
+    [void](Click '#cfg-revert')
+    [void](Key 'Escape')
+    [void](Act 'cfg-open' @{ name = 'ModF' })
+    Check (Yes '/"setting":1/.test((document.getElementById("cfg-text") || {}).value) && document.getElementById("cfg-save").disabled') 'editor: undone typing is not kept'
     [void](Key 'Escape')
 
     # play sessions
@@ -131,6 +141,13 @@ try {
     [void](Save-Shot (Join-Path ([IO.Path]::GetTempPath()) 'cpmods-update-window.jpg') 0.6)
     [void](Click '#modal [data-m="0"]')
     Check (Yes 'document.getElementById("modal").hidden && !window.__updPosted') 'update window: Later closes without updating'
+
+    # Back far: a panel more than 30 steps back is let go (memory) and opens again from its address
+    [void](Act 'go' @{ page = 'library' }); [void](Act 'lib-open' @{ name = 'ModA' })
+    [void](WaitJs 'location.hash === "#/library/files/ModA"')
+    foreach ($i in 1..16) { [void](Act 'go' @{ page = 'game' }); [void](Act 'go' @{ page = 'library' }) }
+    [void](Js 'history.go(-32)')
+    Check (Yes 'location.hash === "#/library/files/ModA" && /ModA/.test(document.getElementById("pane").innerText)') "history: a panel 32 steps back opens again ($(Js 'location.hash'))"
 
     $err = @(Get-CdpErrors)
     Check ($err.Count -eq 0) "no page errors ($($err -join ' | '))"

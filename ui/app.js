@@ -731,6 +731,8 @@
   }
   function setEntry(push) {
     if (push) { H.idx++; H.entries.length = H.idx; H.max = H.idx; }
+    // panels far back (each with its description, files and pictures) are let go: Back opens them again from their address
+    if (push && H.idx > 30) H.entries[H.idx - 31] = null;
     H.entries[H.idx] = { page: S.page, pane: S.pane, pageScroll: 0, paneScroll: 0 };
     const st = { cp: H.idx, s: SESSION }, url = routeOf(S.page, S.pane);
     try { if (push) history.pushState(st, '', url); else history.replaceState(st, '', url); } catch (e) { /* history blocked */ }
@@ -833,8 +835,9 @@
     saveScroll();
     if (st && st.s === SESSION && H.entries[st.cp]) { H.idx = st.cp; restoreEntry(H.entries[st.cp]); }
     else {
-      // entry from before a reload: rebuild it from the address
-      const r = parseRoute(location.hash);
+      // entry from before a reload, or let go (setEntry): rebuild it from the address
+      const r = parseRoute(location.hash), mine = st && st.s === SESSION;
+      if (mine) H.idx = st.cp;
       if (r) { restoreEntry({ page: r.page, pane: null }); if (r.kind) openRoute(r, 'restore'); }
     }
     renderHist();
@@ -1242,7 +1245,7 @@
     body.innerHTML = `
       <div class="statusline" id="lib-sum"></div>
       <div class="lib-tools">
-        <div class="toolbar"><div class="seg" role="group" aria-label="Show">${segs.map(([v, l, c]) => `<button data-act="lib-filter" data-v="${v}" class="${L.filter === v ? 'on' : ''}" title="${{ new: 'Installed after your last launch: not tested in game yet', prob: 'Can crash the game, had a problem on the last launch, or named in a crash report', unused: 'Modder resources (libraries) that none of your mods needs any more' }[v] || l}">${l} <span class="n">${c}</span></button>`).join('')}</div>
+        <div class="toolbar"><div class="seg" role="group" aria-label="Show">${segs.map(([v, l, c]) => `<button data-act="lib-filter" data-v="${v}" class="${L.filter === v ? 'on' : ''}" title="${{ new: 'Installed after your last launch: not tested in game yet', prob: 'Can crash the game, had a problem on the last launch, or named in a crash report', unused: 'Modder resources (libraries) that none of your Nexus mods needs any more' + (all.some(y => !y.fw && srcOf(y) !== 'nexus') ? '. Mods not from Nexus do not say what they need: check those before removing one' : '') }[v] || l}">${l} <span class="n">${c}</span></button>`).join('')}</div>
           <span class="spacer"></span><div class="seg icons" role="group" aria-label="View">${[['list', 'List'], ['map', 'Folder map: where each mod sits in the game folder']].map(([v, tip]) => `<button data-act="lib-view" data-v="${v}" class="${L.view === v ? 'on' : ''}" title="${tip}">${ic(v)}<span>${v === 'list' ? 'List' : 'Map'}</span></button>`).join('')}</div></div>
         <div class="toolbar">
           <div class="searchbar sm">${ic('search')}<input type="search" id="lib-q" placeholder="Filter by name or modder   ( / )" value="${h(L.q)}" aria-label="Filter by name or modder"></div>
@@ -1414,7 +1417,8 @@
       // who made each mod (Library groups, Discover modders); only mods not looked up before
       await fetchMeta([...new Set(ids.concat(stDis().filter(m => m.modId).map(m => +m.modId)))]);
       S.lib.updatesAt = Date.now();
-      const n = Object.keys(ups).length + S.lib.fw.filter(x => x.update).length;
+      // what the Updates filter will list: versions kept with "Keep this version" do not count
+      const n = libItems().filter(hasUpdate).length;
       if (!quiet) {
         toast(n ? `${plural(n, 'update')} available` : 'Everything is up to date', n ? 'Update them all with one button, or untick the ones to skip.' : '', n ? 'warn' : 'ok', 5000);
         if (n) S.lib.filter = 'upd';
@@ -2384,7 +2388,10 @@
     if (p.kind === 'author') return p.data ? p.data.user.name : 'Modder';
     return { profiles: 'Profiles', discover: 'Find existing mods', gamelog: 'Game logs', log: 'Activity log', files: p.name || 'Files', crash: 'Crash report', preview: p.file || 'Archive', bisect: 'Find the problem mod', backups: 'Backups', keys: 'Key bindings', packs: 'Modpacks', authors: 'Authors of your mods', saves: 'Saves', cfg: p.name ? 'Settings: ' + p.name : 'Settings files' }[p.kind] || 'Details';
   }
+  let cfgShown = null;
   function renderPane(reset) {
+    if (cfgShown && cfgShown !== S.pane) { cfgLeft(cfgShown); cfgShown = null; }
+    if (S.pane && S.pane.kind === 'cfg') cfgShown = S.pane;
     const box = $('#paneBox'), el = $('#pane'), strip = $('#paneStrip');
     if (!S.pane) { box.hidden = true; el.innerHTML = ''; strip.hidden = true; strip.innerHTML = ''; box.classList.remove('min', 'overlay'); $('#scrim').hidden = true; return; }
     box.hidden = false;
@@ -2823,6 +2830,8 @@
       while (mods.length < Math.min(total, 500)) { const n = ((await page(mods.length)).mods || {}).nodes || []; if (!n.length) break; mods.push(...n); }
       return { user: d.user, mods, total };
     })();
+    // a modder's list can hold hundreds of mods: expired ones go, and at most 30 are kept (every mod panel asks for its author)
+    for (const [k, v] of AUTHORS) if (AUTHORS.size >= 30 || Date.now() - v.at >= 600e3) AUTHORS.delete(k);
     AUTHORS.set(id, { at: Date.now(), p });
     p.catch(() => AUTHORS.delete(id));
     return p;
@@ -3263,10 +3272,15 @@
     if (p.files && p.files.length === 1) return cfgLoad(p, p.files[0].path);
     if (S.pane === p) renderPane();
   }
+  // typed changes not saved yet, per mod and file: leaving the editor (Escape, Back, another file) keeps them until that file opens again
+  const CFG_DRAFTS = new Map(), cfgKey = (p, path) => p.name + '|' + path;
+  function cfgKeep(p) { const c = p.cur; if (!c || c.text == null) return; if (c.text !== c.orig) CFG_DRAFTS.set(cfgKey(p, c.path), { orig: c.orig, text: c.text }); else CFG_DRAFTS.delete(cfgKey(p, c.path)); }
+  function cfgLeft(p) { const c = p && p.cur; if (c && c.text != null && c.text !== c.orig) toast('Not saved yet', `Your changes to ${c.path.split('\\').pop()} are kept until you open it again in ${p.name}'s settings files.`, 'warn', 8000); }
   async function cfgLoad(p, path) {
+    cfgLeft(p);
     p.cur = { path, loading: true };
     if (S.pane === p) renderPane();
-    try { const r = await api(`/api/modfile?name=${encodeURIComponent(p.name)}&path=${encodeURIComponent(path)}`); p.cur = { path: r.path, text: r.text, orig: r.text, reset: r.reset, undo: r.undo, own: r.own }; }
+    try { const r = await api(`/api/modfile?name=${encodeURIComponent(p.name)}&path=${encodeURIComponent(path)}`), d = CFG_DRAFTS.get(cfgKey(p, r.path)); p.cur = { path: r.path, text: d && d.orig === r.text ? d.text : r.text, orig: r.text, reset: r.reset, undo: r.undo, own: r.own }; }
     catch (e) { p.cur = { path, error: e.message }; }
     if (S.pane === p) { renderPane(); cfgCheck(p); }
   }
@@ -3302,7 +3316,7 @@
     if (p.error) return head + `<div class="pane-body"><div class="err">${h(p.error)}</div></div>`;
     if (!p.files) return paneLoading('Settings files');
     const c = p.cur, short = x => x.split('\\').slice(-2).join('\\');
-    const files = `<div class="cfg-files">${p.files.map(f => `<button class="cfg-file${c && c.path === f.path ? ' on' : ''}" data-act="cfg-file" data-path="${h(f.path)}" title="${h(f.path)}">${ic('file')}<span class="cfg-fn">${h(short(f.path))}</span>${f.own ? '' : '<span class="pill muted" title="Written by the mod itself, not part of its download">written by the mod</span>'}${f.edited ? '<span class="pill info" title="Changed after the mod was installed">changed</span>' : ''}</button>`).join('')}</div>`;
+    const files = `<div class="cfg-files">${p.files.map(f => `<button class="cfg-file${c && c.path === f.path ? ' on' : ''}" data-act="cfg-file" data-path="${h(f.path)}" title="${h(f.path)}">${ic('file')}<span class="cfg-fn">${h(short(f.path))}</span>${f.own ? '' : '<span class="pill muted" title="Written by the mod itself, not part of its download">written by the mod</span>'}${CFG_DRAFTS.has(cfgKey(p, f.path)) ? '<span class="pill warn" title="You typed changes here that are not saved yet">not saved</span>' : ''}${f.edited ? '<span class="pill info" title="Changed after the mod was installed">changed</span>' : ''}</button>`).join('')}</div>`;
     let ed = '';
     if (c && c.loading) ed = '<div class="sk" style="height:320px;margin-top:14px"></div>';
     else if (c && c.error) ed = `<div class="err">${h(c.error)}</div>`;
@@ -3318,7 +3332,7 @@
     if (op === 'default' && !await ask({ title: 'Reset to the mod\'s default?', body: `<b>${h(c.path)}</b> goes back to the file in the mod's download. "Put back the previous version" undoes it.`, ok: 'Reset' })) return;
     try {
       const r = await api('/api/modfile', op === 'save' ? { op, name: p.name, path: c.path, text: c.text, force: !!(c.bad && c.bad.hard) } : { op, name: p.name, path: c.path });
-      Object.assign(c, { text: r.text, orig: r.text, undo: r.undo });
+      Object.assign(c, { text: r.text, orig: r.text, undo: r.undo }); cfgKeep(p);
       const f = p.files.find(x => x.path === c.path); if (f) f.edited = true;
       if (S.pane === p) { renderPane(); cfgCheck(p); }
       toast(op === 'save' ? 'Saved' : op === 'undo' ? 'Previous version back' : 'Default back', 'Applies the next time the game starts.', 'ok', 3000);
@@ -4570,7 +4584,7 @@
     'cfg-save': () => { const p = S.pane; if (p && p.kind === 'cfg') cfgSave(p, 'save'); },
     'cfg-undo': () => { const p = S.pane; if (p && p.kind === 'cfg') cfgSave(p, 'undo'); },
     'cfg-default': () => { const p = S.pane; if (p && p.kind === 'cfg') cfgSave(p, 'default'); },
-    'cfg-revert': () => { const p = S.pane; if (p && p.kind === 'cfg' && p.cur) { p.cur.text = p.cur.orig; const ta = $('#cfg-text'); if (ta) ta.value = p.cur.orig; cfgCheck(p); } },
+    'cfg-revert': () => { const p = S.pane; if (p && p.kind === 'cfg' && p.cur) { p.cur.text = p.cur.orig; cfgKeep(p); const ta = $('#cfg-text'); if (ta) ta.value = p.cur.orig; cfgCheck(p); } },
     'palette': () => openPalette(),
     'look': t => setLook(t.dataset.k, t.dataset.v),
     'bk-tab': t => { const p = S.pane; if (p && p.kind === 'backups') { p.tab = t.dataset.v; renderPane(); } },
@@ -4648,7 +4662,7 @@
     else if (t.id === 'v-name' && S.dl.variant) S.dl.variant.name = t.value;
     else if (t.id === 'keys-q' && S.pane && S.pane.kind === 'keys') { S.pane.q = t.value; const box = $('#keyrows'); if (box) box.innerHTML = keyRowsHtml(S.pane); }
     else if (S.pane && S.pane.kind === 'packs' && (t.id === 'pack-code' || t.id === 'pack-name')) S.pane[t.id === 'pack-code' ? 'input' : 'name'] = t.value;
-    else if (t.id === 'cfg-text' && S.pane && S.pane.kind === 'cfg' && S.pane.cur) { S.pane.cur.text = t.value; debounce('cfgck', () => { if (S.pane && S.pane.kind === 'cfg') cfgCheck(S.pane); }, 150); }
+    else if (t.id === 'cfg-text' && S.pane && S.pane.kind === 'cfg' && S.pane.cur) { S.pane.cur.text = t.value; cfgKeep(S.pane); debounce('cfgck', () => { if (S.pane && S.pane.kind === 'cfg') cfgCheck(S.pane); }, 150); }
   });
   document.addEventListener('change', ev => {
     const t = ev.target, d = t.dataset;

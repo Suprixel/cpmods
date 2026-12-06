@@ -104,6 +104,13 @@ try {
     Check ([bool](WaitJs '!/1 update available/.test(document.getElementById("lib-sum").innerText) && !/UpB/.test(document.querySelector("#lib-list").innerText)')) 'keep this version: UpB leaves Updates'
     [void](Click '#t-unhold')
     Check ([bool](WaitJs '/1 update available/.test(document.getElementById("lib-sum").innerText)')) 'allow this update: UpB counts as an update again'
+    # a check whose only update is a kept version: nothing to update (the Updates filter would be empty)
+    [void](Click '#t-hold'); [void](WaitJs '!/1 update available/.test(document.getElementById("lib-sum").innerText)')
+    [void](Js 'document.getElementById("toasts").innerHTML = ""')
+    [void](WaitJs '!!document.querySelector("#page [data-act=lib-updates]") && !document.querySelector("#page [data-act=lib-updates]").disabled')
+    [void](Click '#page [data-act=lib-updates]')
+    Check ([bool](WaitJs '/Everything is up to date/.test(document.getElementById("toasts").innerText)' 20000)) "check with only a kept version: nothing to update ($(Js 'document.getElementById("toasts").innerText'))"
+    [void](Click '#t-unhold')
     Check (-not @(Get-CdpErrors).Count) "no page errors $(@(Get-CdpErrors) -join ' || ')"
 }
 catch { $script:f++; Write-Host "FAIL (stopped) $($_.Exception.Message)" -ForegroundColor Red }

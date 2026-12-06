@@ -210,10 +210,7 @@ function Get-UiPrefsJson {
 }
 function Save-UiPrefs([string]$Raw) {
     if ($Raw.Length -gt 65536 -or -not ((ConvertFrom-Json $Raw -AsHashtable) -is [hashtable])) { throw 'Invalid preferences' }
-    $f = Get-UiPrefsFile
-    $tmp = '{0}.{1}.{2}.tmp' -f $f, $PID, [Threading.Thread]::CurrentThread.ManagedThreadId
-    [IO.File]::WriteAllText($tmp, $Raw, [Text.UTF8Encoding]::new($false))
-    [IO.File]::Move($tmp, $f, $true)
+    Write-TextAtomic (Get-UiPrefsFile) $Raw
 }
 
 # Shows the app window: the built-in one (server thread) or a browser window when that is off or failed.
