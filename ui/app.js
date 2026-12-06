@@ -167,7 +167,7 @@
       bg: prefs.bg && prefs.bg !== 'match' ? prefs.bg : undefined, customBg: prefs.customBg || undefined,
       perf: prefs.perf || undefined, hideIssues: prefs.hideIssues && prefs.hideIssues.length ? prefs.hideIssues : undefined,
       hold: prefs.hold && Object.keys(prefs.hold).length ? prefs.hold : undefined, dSeen: prefs.dSeen || undefined,
-      zoom: prefs.zoom && prefs.zoom !== 1 ? prefs.zoom : undefined, nav: prefs.nav === 'top' ? 'top' : undefined, corners: prefs.corners === 'angular' ? 'angular' : undefined, tint: ['subtle', 'vivid'].includes(prefs.tint) ? prefs.tint : undefined,
+      zoom: prefs.zoom && prefs.zoom !== 1 ? prefs.zoom : undefined, nav: prefs.nav === 'top' ? 'top' : undefined, tint: ['subtle', 'vivid'].includes(prefs.tint) ? prefs.tint : undefined,
     });
     clearTimeout(prefsTimer);
     prefsTimer = setTimeout(flushPrefs, 400);
@@ -342,14 +342,23 @@
     while (contrast(t, '#ffffff') < 4.6 && l > 4) { l -= 2; t = hslHex(hu, s, l); }
     return { '--accent-text': t, '--accent-line': hslHex(hu, Math.min(s, 60), 78), '--accent-soft': hslHex(hu, Math.min(s, 75), 94), '--accent-glow': `rgba(${r}, ${g}, ${b}, .35)` };
   }
+  // danger colors from one hue (same steps as the default red), for when the accent is red itself
+  function badVars(hu, light) {
+    const f = (s, l) => hslHex(hu, s, l);
+    return light ? { '--bad': f(63, 47), '--bad-fg': f(67, 41), '--bad-edge': f(69, 83), '--bad-bg': f(82, 96) }
+      : { '--bad': f(83, 65), '--bad-fg': f(100, 85), '--bad-edge': f(40, 26), '--bad-bg': f(34, 12) };
+  }
   const ACCENT_OF = { yellow: '#f0df4a', red: '#ff3349', dual: '#f3df4b' };
-  const THEME_KEYS = [...new Set([...Object.keys(customVars('#808080')), ...Object.keys(WHITE), ...Object.keys(darkBg(0, 0, 5)), ...Object.keys(lightAccentVars('#808080'))])];
+  const THEME_KEYS = [...new Set([...Object.keys(customVars('#808080')), ...Object.keys(WHITE), ...Object.keys(darkBg(0, 0, 5)), ...Object.keys(lightAccentVars('#808080')), ...Object.keys(badVars(0, false))])];
   const themeId = () => THEMES.some(t => t.id === prefs.theme) ? prefs.theme : 'yellow';
   const bgId = () => BGS.some(b => b.id === prefs.bg) ? prefs.bg : 'match';
   function themeVars() {
     const id = themeId(), bg = bgId(), v = id === 'custom' ? customVars(prefs.custom || CUSTOM_DEFAULT) : {};
     if (bg !== 'match') Object.assign(v, bgVars(bg));
-    if (bg === 'white') Object.assign(v, lightAccentVars(id === 'custom' ? prefs.custom || CUSTOM_DEFAULT : ACCENT_OF[id]));
+    const acc = id === 'custom' ? prefs.custom || CUSTOM_DEFAULT : ACCENT_OF[id], [ah, as] = rgbHsl(...hexRgb(acc));
+    if (bg === 'white') Object.assign(v, lightAccentVars(acc));
+    // red accent: danger goes orange-red (or crimson for an orange-red accent) so risky never looks like the main action
+    if (as > 35 && (ah > 335 || ah < 28)) Object.assign(v, badVars(ah >= 5 && ah < 28 ? 350 : 16, bg === 'white'));
     return v;
   }
   function applyTheme() {
@@ -392,11 +401,10 @@
         ? `<select data-look="zoom" aria-label="${x.l}">${opt(x.list, lookOf('zoom'))}</select>`
         : `<div class="seg" role="radiogroup" aria-label="${x.l}">${x.list.map(([v, l]) => `<button data-act="look" data-k="${k}" data-v="${v}" class="${lookOf(k) === v ? 'on' : ''}" role="radio" aria-checked="${lookOf(k) === v}">${l}</button>`).join('')}</div>`}</div>`).join('')}</div>`;
   }
-  // layout choices: text size (zoom), navigation, corners, color strength
+  // layout choices: text size (zoom), navigation, color strength
   const LOOK = {
     zoom: { l: 'Text size', t: 'Everything grows with it.', list: [[0.9, 'Small'], [1, 'Normal'], [1.1, 'Large'], [1.25, 'Larger'], [1.4, 'Largest']], def: 1 },
     nav: { l: 'Navigation', t: 'Pages listed on the left, or in one bar on top (more room for lists).', list: [['side', 'Side bar'], ['top', 'Top bar']], def: 'side' },
-    corners: { l: 'Corners', t: 'Rounded, or cut corners like the menus in the game.', list: [['rounded', 'Rounded'], ['angular', 'Angular']], def: 'rounded' },
     tint: { l: 'Color strength', t: 'How much color cards, badges and highlights get.', list: [['subtle', 'Subtle'], ['normal', 'Normal'], ['vivid', 'Vivid']], def: 'normal' },
   };
   const lookOf = k => { const v = prefs[k]; return LOOK[k].list.some(x => x[0] === v) ? v : LOOK[k].def; };
@@ -411,7 +419,6 @@
   function applyLook() {
     const r = document.documentElement, at = (k, v) => v ? r.setAttribute(k, v) : r.removeAttribute(k);
     at('data-nav', lookOf('nav') === 'top' ? 'top' : '');
-    at('data-corners', lookOf('corners') === 'angular' ? 'angular' : '');
     at('data-tint', lookOf('tint') === 'normal' ? '' : lookOf('tint'));
     // the built-in window zooms itself (server -> ZoomFactor, sharper); a browser tab gets CSS zoom
     if (!(window.chrome && window.chrome.webview)) r.style.zoom = lookOf('zoom') === 1 ? '' : lookOf('zoom');
@@ -1245,7 +1252,7 @@
     body.innerHTML = `
       <div class="statusline" id="lib-sum"></div>
       <div class="lib-tools">
-        <div class="toolbar"><div class="seg" role="group" aria-label="Show">${segs.map(([v, l, c]) => `<button data-act="lib-filter" data-v="${v}" class="${L.filter === v ? 'on' : ''}" title="${{ new: 'Installed after your last launch: not tested in game yet', prob: 'Can crash the game, had a problem on the last launch, or named in a crash report', unused: 'Modder resources (libraries) that none of your Nexus mods needs any more' + (all.some(y => !y.fw && srcOf(y) !== 'nexus') ? '. Mods not from Nexus do not say what they need: check those before removing one' : '') }[v] || l}">${l} <span class="n">${c}</span></button>`).join('')}</div>
+        <div class="toolbar"><div class="seg" role="group" aria-label="Show">${segs.map(([v, l, c]) => `<button data-act="lib-filter" data-v="${v}" class="${L.filter === v ? 'on' : c === 0 ? 'zero' : ''}" title="${{ new: 'Installed after your last launch: not tested in game yet', prob: 'Can crash the game, had a problem on the last launch, or named in a crash report', unused: 'Modder resources (libraries) that none of your Nexus mods needs any more' + (all.some(y => !y.fw && srcOf(y) !== 'nexus') ? '. Mods not from Nexus do not say what they need: check those before removing one' : '') }[v] || l}">${l} <span class="n">${c}</span></button>`).join('')}</div>
           <span class="spacer"></span><div class="seg icons" role="group" aria-label="View">${[['list', 'List'], ['map', 'Folder map: where each mod sits in the game folder']].map(([v, tip]) => `<button data-act="lib-view" data-v="${v}" class="${L.view === v ? 'on' : ''}" title="${tip}">${ic(v)}<span>${v === 'list' ? 'List' : 'Map'}</span></button>`).join('')}</div></div>
         <div class="toolbar">
           <div class="searchbar sm">${ic('search')}<input type="search" id="lib-q" placeholder="Filter by name or modder   ( / )" value="${h(L.q)}" aria-label="Filter by name or modder"></div>
@@ -2248,7 +2255,7 @@
   // kw: words the settings search finds a whole section by, besides its name and what it shows
   const SECTIONS = [
     { k: 'downloads', t: 'Downloads and installs', i: 'downloads', kw: 'conflict overwrite' },
-    { k: 'look', t: 'Appearance', i: 'palette', kw: 'theme colour accent dark light layout text size zoom font navigation top bar sidebar corners angular color strength vivid subtle' },
+    { k: 'look', t: 'Appearance', i: 'palette', kw: 'theme colour accent dark light layout text size zoom font navigation top bar sidebar color strength vivid subtle' },
     { k: 'perf', t: 'Performance and disk space', i: 'gauge', kw: 'ram speed images' },
     { k: 'mouse', t: 'Mouse', i: 'mouse', kw: 'dpi' },
     { k: 'nexus', t: 'Nexus account', i: 'key2', kw: 'login nxm' },
@@ -2262,7 +2269,7 @@
     const st = S.st, s = st.settings, P = perf(), th = THEMES.find(x => x.id === themeId()), bg = BGS.find(x => x.id === bgId());
     const parts = {
       downloads: [s.autoInstall ? 'Installs when downloaded' : 'Installs when you choose', s.askOverwrite !== false ? 'asks when two mods share a file' : 'last installed mod wins shared files', s.browser ? 'links in ' + browserName() : 'links in your default browser'],
-      look: [th.name, bg.id === 'match' ? 'matching background' : bg.name.toLowerCase() + ' background', lookOf('nav') === 'top' ? 'top bar' : '', lookOf('corners') === 'angular' ? 'angular corners' : '', lookOf('zoom') !== 1 ? 'text ' + Math.round(lookOf('zoom') * 100) + '%' : '', lookOf('tint') !== 'normal' ? lookOf('tint') + ' colors' : ''],
+      look: [th.name, bg.id === 'match' ? 'matching background' : bg.name.toLowerCase() + ' background', lookOf('nav') === 'top' ? 'top bar' : '', lookOf('zoom') !== 1 ? 'text ' + Math.round(lookOf('zoom') * 100) + '%' : '', lookOf('tint') !== 'normal' ? lookOf('tint') + ' colors' : ''],
       perf: [P.lean ? 'Lighter while playing' : 'Same while playing', `${P.pics} tile pictures`, P.window === 'browser' ? 'browser window' : 'built-in window', S.disk && S.disk.mods ? fmtSize(S.disk.mods.bytes) + ' of mods' : ''],
       mouse: [P.mouse ? `Profile ${P.mouse} while playing` : 'Off'],
       nexus: [st.key ? 'API key set' : 'API key missing', st.handler ? 'download links work' : 'download links not set up'],
@@ -3197,7 +3204,7 @@
       const L = LBL[r.result], tags = (r.s.vanilla ? '<span class="pill muted">Without mods</span>' : `<span class="dim small">${plural(r.n, 'mod')}</span>`) + (r.s.bisect ? '<span class="pill info">Troubleshooting</span>' : '');
       const crash = r.crash ? `<button class="link-btn small" data-act="open-crash" data-id="${h(r.crash.id)}">Crash report</button>` : '';
       const chg = r.add.length || r.rem.length ? `<div class="ses-chg">${names(r.add, 'add', '+')}${names(r.rem, 'rem', '-')}</div>` : '';
-      return `${head}<div class="ses s-${r.result}"><span class="ses-dot"></span><div class="ses-main"><div class="ses-top"><b>${h(new Date(r.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</b><span class="stag s-${L[0]}">${L[1]}</span>${tags}${crash}<span class="spacer"></span><span class="ses-dur">${r.secs != null ? fmtDur(r.secs) : '?'}</span></div>
+      return `${head}<div class="ses s-${r.result}"><span class="ses-dot"></span><div class="ses-main"><div class="ses-top"><b>${h(new Date(r.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</b><span class="stag s-${L[0]}">${L[1]}</span>${tags}${crash}<span class="spacer"></span><span class="ses-dur">${r.secs != null ? fmtDur(r.secs) : ''}</span></div>
         ${r.secs != null ? `<div class="ses-bar"><i style="width:${Math.max(1.5, Math.min(100, r.secs / max * 100)).toFixed(1)}%"></i></div>` : ''}${chg}</div></div>`;
     }).join('');
     return `<div class="card"><div class="card-head"><span class="dim small">${plural(rows.length, 'session')} · ${fmtDur(total)} played · ${plural(nCrash, 'crash', 'crashes')}. Changes are the mods turned on or off since the session before.</span></div><div class="card-body ses-list">${body}</div></div>`;
@@ -4630,9 +4637,10 @@
     for (let x = el; x && x.id !== 'page'; x = x.parentElement) { const s = getComputedStyle(x); if (s.backgroundImage !== 'none' || s.boxShadow !== 'none' || parseFloat(s.borderTopWidth) || parseFloat(s.borderLeftWidth) || !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(s.backgroundColor)) return false; }
     return true;
   };
-  let downBack = false;
-  $('#page').addEventListener('pointerdown', ev => { downBack = ev.button === 0 && onBack(ev.target); });
-  $('#page').addEventListener('click', ev => { if (S.pane && !S.paneMin && downBack && onBack(ev.target) && !String(getSelection()).trim()) closePane(); });
+  // a press that selected new text keeps it open; an older selection does not (Chrome may clear it only after the click)
+  let downBack = false, downSel = '';
+  $('#page').addEventListener('pointerdown', ev => { downBack = ev.button === 0 && onBack(ev.target); downSel = String(getSelection()); });
+  $('#page').addEventListener('click', ev => { const sel = String(getSelection()); if (S.pane && !S.paneMin && downBack && onBack(ev.target) && (!sel.trim() || sel === downSel)) closePane(); });
   // toggle does not bubble: caught on the way down
   document.addEventListener('toggle', ev => { const d = ev.target; if (d && d.dataset && d.dataset.grp) (S.compatOpen || (S.compatOpen = {}))[d.dataset.grp] = d.open; }, true);
   document.addEventListener('input', ev => {
