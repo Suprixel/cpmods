@@ -208,7 +208,7 @@ function Show-CpWindow {
     $sw = -not $S.winGpu -or $S.lean
     $cpu = ' --disable-gpu --disable-gpu-compositing'
     $global:CpW = @{ form = $form; wv = $null; udf = $DataDir; base = $a; cpu = $cpu; args = $a + $(if ($sw) { $cpu }); gpu = $S.winGpu; sw = $sw; swapping = $false; old = $null; swapAt = $null; url = $null
-        onInit = $null; tries = 0; rebuild = $false; why = ''; min = $false; minAt = $null; susp = $false; trimAt = $null; last = 'Normal'; low = $null; freeAt = $null; framed = $false; strip = [Math]::Max(3, [int][Math]::Round(4 * $sc)); state = ''; parked = $false; zoom = $null }
+        onInit = $null; tries = 0; rebuild = $false; why = ''; min = $false; minAt = $null; susp = $false; trimAt = $null; last = 'Normal'; low = $null; freeAt = $null; framed = $false; strip = [Math]::Max(3, [int][Math]::Round(4 * $sc)); state = ''; parked = $false; zoom = $null; bgAt = $null }
 
     $global:CpW.onInit = {
             param($s, $e)
@@ -311,10 +311,13 @@ function Show-CpWindow {
                 return
             }
             if ($S.winFree) { $S.winFree = $false; $W.freeAt = $now; Clear-CpWinSet $c }
-            $low = [bool]($S.lean -or $W.min -or ($W.freeAt -and ($now - $W.freeAt).TotalSeconds -lt 8))
+            # behind other windows: counts at once while the game runs, after 2 minutes otherwise
+            if ([Windows.Forms.Form]::ActiveForm -eq $f) { $W.bgAt = $null } elseif (-not $W.bgAt) { $W.bgAt = $now }
+            $bg = [bool]($W.bgAt -and ($S.lean -or ($now - $W.bgAt).TotalSeconds -ge 120))
+            $low = [bool]($S.lean -or $W.min -or $bg -or ($W.freeAt -and ($now - $W.freeAt).TotalSeconds -lt 8))
             if ($low -ne $W.low) { $W.low = $low; try { $c.MemoryUsageTargetLevel = $(if ($low) { 'Low' } else { 'Normal' }) } catch { } }
-            # minimized for 3 s, or the game in front: memory back to Windows (again every 5 min), then suspend if minimized
-            $away = $W.min -or ($S.lean -and [Windows.Forms.Form]::ActiveForm -ne $f)
+            # minimized for 3 s, or behind other windows (above): memory back to Windows (again every 5 min), then suspend if minimized
+            $away = $W.min -or $bg
             if (-not $away) { $W.trimAt = $null }
             elseif ((-not $W.min -or ($now - $W.minAt).TotalSeconds -ge 3) -and (-not $W.trimAt -or ($now - $W.trimAt).TotalSeconds -ge 300)) {
                 Clear-CpWinSet $c; $S.trimNow = $true; $W.trimAt = $now

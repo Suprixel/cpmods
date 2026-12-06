@@ -103,9 +103,10 @@ try {
 catch { }
 Write-Note "Server started on port $Port (pid $PID)"
 
-# Each runspace compiles its own copy of the modules (~25 MB once used), so keep the pool small; jobs get their own runspace
+# Each runspace compiles its own copy of the modules (~10-25 MB once used), so keep the pool small; jobs get their own runspace.
+# Extra ones close after a minute idle (measured: ~11 MB less at rest; a new one opens in ~50 ms)
 $pool = [runspacefactory]::CreateRunspacePool(1, 4, $iss, $Host)
-$pool.CleanupInterval = [TimeSpan]::FromMinutes(5)
+$pool.CleanupInterval = [TimeSpan]::FromMinutes(1)
 $pool.Open()
 $reqs = [Collections.Generic.List[object]]::new()
 # state requests waiting for the next change (?wait=): answered by the main loop when the state key moves, or "same" after up to 25 s
@@ -197,7 +198,7 @@ function Update-GameLean {
     $on = $run -and (Get-UiPerf).lean -ne $false
     $shared.lean = $on
     try { $me.PriorityClass = $(if ($on) { 'BelowNormal' } else { 'Normal' }) } catch { }
-    $pool.CleanupInterval = if ($on) { [TimeSpan]::FromSeconds(30) } else { [TimeSpan]::FromMinutes(5) }
+    $pool.CleanupInterval = if ($on) { [TimeSpan]::FromSeconds(30) } else { [TimeSpan]::FromMinutes(1) }
     if ($on) { Invoke-Trim; Clear-WorkingSet; Write-Note 'Game started: light mode on' } else { Write-Note 'Game closed: light mode off' }
 }
 

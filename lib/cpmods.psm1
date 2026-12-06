@@ -55,19 +55,16 @@ function Read-JsonFile([string]$Path) {
 }
 
 # Atomic replace so concurrent readers never see a half-written file
-function Write-JsonFile([string]$Path, $Obj) {
+function Write-JsonFile([string]$Path, $Obj) { Write-TextAtomic $Path (ConvertTo-Json -InputObject $Obj -Depth 12) }
+
+# whole file or nothing; a reader holding the old file blocks the swap for a moment, so it is tried again for about 2 s
+function Write-TextAtomic([string]$Path, [string]$Text) {
     $tmp = '{0}.{1}.{2}.tmp' -f $Path, $PID, [Threading.Thread]::CurrentThread.ManagedThreadId
-    [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $Obj -Depth 12), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($tmp, $Text, [Text.UTF8Encoding]::new($false))
     for ($i = 0; ; $i++) {
         try { [IO.File]::Move($tmp, $Path, $true); return }
         catch { if ($i -ge 40) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; throw }; Start-Sleep -Milliseconds 50 }
     }
-}
-
-function Write-TextAtomic([string]$Path, [string]$Text) {
-    $tmp = '{0}.{1}.{2}.tmp' -f $Path, $PID, [Threading.Thread]::CurrentThread.ManagedThreadId
-    [IO.File]::WriteAllText($tmp, $Text, [Text.UTF8Encoding]::new($false))
-    [IO.File]::Move($tmp, $Path, $true)
 }
 
 # Cross-process lock shared by CLI, nxm handler and server jobs
