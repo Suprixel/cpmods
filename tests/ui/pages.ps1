@@ -109,6 +109,20 @@ try {
     [void](Click '#g-patch [data-act=patch-done]')
     Check ([bool](WaitJs '!/updated from/.test(document.getElementById("g-patch").innerText)')) 'patch day: Done hides it'
     Check (-not (Api '/api/state').settings.patchPrev) 'patch day: Done clears it'
+    # Steam changed the game (here: back to an older branch): a banner until Done; the Game page lists the file it fixed
+    $gwf = "$Sb\state\game.json"; $gwj = if (Test-Path -LiteralPath $gwf) { Get-Content -LiteralPath $gwf -Raw | ConvertFrom-Json -AsHashtable } else { [ordered]@{} }
+    $gwj.last = [ordered]@{ at = (Get-Date).ToString('s'); kind = 'rollback'; from = @{ version = '2.51'; build = '2' }; to = @{ version = '2.5'; build = '1'; branch = '2_5_old' }; files = @(@{ path = 'r6\config\settings\platform\pc\options.json'; mods = @('ModA', 'ModB'); how = 'combined'; error = $null }); done = $false }
+    $gwj | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $gwf
+    [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/library' })
+    Check ([bool](WaitJs '/Cyberpunk went back from 2.51 to 2.5/.test(document.getElementById("banner").innerText) && /in 1 game file/.test(document.getElementById("banner").innerText)' 15000)) 'game change: banner on the Library'
+    [void](Click '#banner [data-act=go][data-page=game]')
+    Check ([bool](WaitJs '/went back from 2.51 to 2.5/.test(document.getElementById("g-patch").innerText) && /options\.json/.test(document.getElementById("g-patch").innerText) && /Combined/.test(document.getElementById("g-patch").innerText)' 15000)) 'game change: the Game page lists the file it fixed'
+    [void](Js 'document.getElementById("g-patch").scrollIntoView({ block: "start" })'); Start-Sleep -Milliseconds 300; Shot 'ui-game-change.jpg'
+    [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/library' }); [void](WaitJs '/went back/.test(document.getElementById("banner").innerText)')
+    [void](Click '#banner [data-act=gw-done]')
+    Check ([bool](WaitJs '!/went back/.test(document.getElementById("banner").innerText)')) 'game change: Done hides the banner'
+    [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/game' })
+    [void](WaitJs '!!document.getElementById("g-patch") && /Mods checked against/.test(document.getElementById("g-patch").innerText) && !document.querySelector("#g-patch .spin")' 20000)
     # the game updates while the app is open (state and server stubbed): once the new patch is found, the mod check runs again against it
     [void](Js @'
 (() => {
@@ -120,7 +134,7 @@ try {
     if (/\/api\/patch$/.test(s)) { window.__det = true; return json(found); }
     if (/\/api\/compat$/.test(s) && window.__det) window.__cc++;
     if (!/\/api\/state/.test(s)) return real(u, o);
-    const j = await (await real(s.replace(/[?&]have=[^&]*/, ''), o)).json();
+    const j = await (await real(s.replace(/([?&])have=[^&]*&?/, '$1').replace(/[?&]$/, ''), o)).json();
     if (j.game) j.game.version = '9.9';
     if (window.__det && j.settings) Object.assign(j.settings, found);
     return json(j);

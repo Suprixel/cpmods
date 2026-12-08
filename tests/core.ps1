@@ -847,6 +847,101 @@ try {
     $holder.WaitForExit(5000) | Out-Null
     Check (-not $threw -and (Get-Content $af -Raw | ConvertFrom-Json).new -eq 2 -and -not (Get-ChildItem "$af.*.tmp" -ErrorAction SilentlyContinue)) "T53 written after the reader let go, no temp file left ($threw)"
 
+    Write-Host '--- T54: Steam wrote over files mods replace: the mods'' copies come back on top of the new game file'
+    $oj = 'r6\config\settings\platform\pc\options.json'; $ix = 'r6\config\inputContexts.xml'
+    $optJ = { param([int]$fov, [string[]]$crowd, [switch]$hdr) $o = @(@{ name = 'Fov'; max = $fov }, @{ name = 'Crowd'; values = $crowd }); if ($hdr) { $o += @{ name = 'Hdr'; on = $true } }; ConvertTo-Json -Compress -Depth 6 -InputObject @{ groups = @(); options = @(@{ group_name = '/a'; options = $o }) } }
+    $optOf = { param($n) @((Get-Content -LiteralPath "$g\$oj" -Raw | ConvertFrom-Json -AsHashtable).options[0].options | Where-Object { $_.name -eq $n })[0] }
+    New-Item -ItemType Directory -Force (Split-Path "$g\$oj") | Out-Null
+    & $optJ 100 L, H | Set-Content "$g\$oj" -NoNewline
+    'GAME-XML-OLD' | Set-Content "$g\$ix" -NoNewline
+    Install-ModArchive (New-TestMod 'ModKeys' @{ $oj = (& $optJ 120 L, H); $ix = 'KEYS-XML' }) (& $meta 'ModKeys') | Out-Null
+    Start-Sleep -Milliseconds 1100
+    Install-ModArchive (New-TestMod 'ModUnlock' @{ $oj = (& $optJ 140 L, H, P) }) (& $meta 'ModUnlock') -OnConflict merge | Out-Null
+    Check ((& $optOf 'Fov').max -eq 140 -and (@((& $optOf 'Crowd').values) -join ',') -eq 'L,H,P') 'T54 the two mods were combined at install'
+    # installed two hours ago, as were their copies
+    $st = Get-State; ($st.mods | Where-Object name -EQ 'ModKeys').installed = (Get-Date).AddHours(-2).ToString('s'); ($st.mods | Where-Object name -EQ 'ModUnlock').installed = (Get-Date).AddHours(-2).AddMinutes(1).ToString('s'); Save-State $st
+    foreach ($f in $oj, $ix) { (Get-Item -LiteralPath "$g\$f").LastWriteTime = (Get-Date).AddHours(-2) }
+    Check (@(Repair-ReplacedGameFiles -Check).Count -eq 0) 'T54 nothing written over yet'
+    # a game update: a new option in the settings list, a new input file
+    & $optJ 100 L, H -hdr | Set-Content "$g\$oj" -NoNewline
+    'GAME-XML-NEW' | Set-Content "$g\$ix" -NoNewline
+    Check (@(Repair-ReplacedGameFiles -Check).Count -eq 2) 'T54 both files Steam wrote over are found'
+    $rr = @(Repair-ReplacedGameFiles)
+    Check ((& $optOf 'Fov').max -eq 140 -and (@((& $optOf 'Crowd').values) -join ',') -eq 'L,H,P' -and (& $optOf 'Hdr').on) "T54 combined: both mods' changes on top of the game's new option"
+    Check ((& $cont $ix) -eq 'KEYS-XML') 'T54 the XML file gets the mod''s copy back'
+    Check (@($rr | Where-Object error).Count -eq 0 -and ($rr | Where-Object path -EQ $oj).how -eq 'combined' -and ($rr | Where-Object path -EQ $ix).how -eq 'copied') "T54 results: $(($rr | ForEach-Object { "$($_.path)=$($_.how)$($_.error)" }) -join '; ')"
+    Check (@(Repair-ReplacedGameFiles -Check).Count -eq 0) 'T54 after the repair nothing counts as written over'
+    Remove-InstalledMod 'ModUnlock'
+    Check ((& $optOf 'Fov').max -eq 120 -and (& $optOf 'Hdr').on) "T54 unlocker removed: the keys mod's copy on the new game file (Fov $((& $optOf 'Fov').max))"
+    Remove-InstalledMod 'ModKeys'
+    Check ((& $cont $ix) -eq 'GAME-XML-NEW' -and (& $optOf 'Fov').max -eq 100 -and (& $optOf 'Hdr').on) 'T54 all removed: the new game files are back, not the old originals'
+
+    Write-Host '--- T55: after playing: manual saves and the newest save, the game''s own settings; only what changed'
+    $cfgDir = (Get-GameLocations).config; New-Item -ItemType Directory -Force $cfgDir | Out-Null
+    '{"fov":110}' | Set-Content "$cfgDir\UserSettings.json" -NoNewline
+    & $mkSave 'ManualSave-2' 'abc123' 14 2
+    $x1 = Invoke-ExitBackup $sv
+    $names = @($x1.saves.saves | ForEach-Object { $_.name } | Sort-Object)
+    Check ($x1.saves.kind -eq 'exit' -and ($names -join ',') -eq 'AutoSave-0,ManualSave-1,ManualSave-2') "T55 copied: $($names -join ', ')"
+    $sm = @((Read-SettingsManifest (Join-Path (Get-SettingsBackupDir) "$($x1.settings.id).zip")).files | ForEach-Object { $_.path })
+    Check ($sm -contains 'user\UserSettings.json') "T55 the game's settings are in the settings copy ($($sm -join ', '))"
+    $x2 = Invoke-ExitBackup $sv
+    Check (-not $x2.saves -and -not $x2.settings) 'T55 nothing changed: no new copies'
+    Start-Sleep -Milliseconds 50
+    '{"fov":100}' | Set-Content "$cfgDir\UserSettings.json" -NoNewline
+    $x3 = Invoke-ExitBackup $sv
+    Check (-not $x3.saves -and $x3.settings) 'T55 the game reset a setting: only a new settings copy'
+    $rs = Restore-ModSettings $x1.settings.id -Only 'user\UserSettings.json'
+    Check ((Get-Content "$cfgDir\UserSettings.json" -Raw) -eq '{"fov":110}' -and @($rs.write).Count -eq 1) "T55 the game settings come back alone ($(@($rs.write).Count) written)"
+    $pk = Backup-ModSettings 'manual' 'For someone else' -NoGame
+    Check (@((Read-SettingsManifest (Join-Path (Get-SettingsBackupDir) "$($pk.id).zip")).files | Where-Object { $_.path -eq 'user\UserSettings.json' }).Count -eq 0) 'T55 a package for someone else leaves the game settings out'
+    [void](Save-CpSettings @{ exitBackup = $false })
+    Check ($null -eq (Invoke-ExitBackup $sv)) 'T55 off in Settings: no copies'
+    [void](Save-CpSettings @{ exitBackup = $true })
+    Remove-Item -LiteralPath "$sv\ManualSave-2" -Recurse -Force
+
+    Write-Host '--- T56: Steam changed the game: noticed once, update or rollback told apart, rewritten files fixed; a failed RED4ext explained'
+    $acf = Join-Path $Sb 'appmanifest_1091500.acf'
+    $writeAcf = { param($build, $branch, [long]$lu) Set-Content -LiteralPath $acf "`"AppState`"`n{`n`t`"StateFlags`"`t`t`"4`"`n`t`"LastUpdated`"`t`t`"$lu`"`n`t`"buildid`"`t`t`"$build`"`n`t`"TargetBuildID`"`t`t`"$build`"`n`t`"MountedConfig`"`n`t{`n`t`t`"BetaKey`"`t`t`"$branch`"`n`t}`n}" }
+    & (Get-Module cpmods) { param($p) $script:Cfg.steamManifest = $p } $acf
+    $exe = "$g\bin\x64\Cyberpunk2077.exe"
+    Copy-Item "$env:SystemRoot\System32\whoami.exe" $exe -Force
+    & $writeAcf 100 '' ([DateTimeOffset]::Now.ToUnixTimeSeconds())
+    Check ($null -eq (Sync-GameVersion) -and (Get-GameWatch).seen.build -eq '100' -and -not (Test-GameChanged)) 'T56 first look: the game is noted, nothing to compare'
+    $sx = 'r6\config\steam.xml'
+    'GAMEFILE' | Set-Content "$g\$sx" -NoNewline
+    Install-ModArchive (New-TestMod 'ModSt' @{ $sx = 'MODCOPY' }) (& $meta 'ModSt') | Out-Null
+    $st = Get-State; ($st.mods | Where-Object name -EQ 'ModSt').installed = (Get-Date).AddHours(-2).ToString('s'); Save-State $st
+    (Get-Item -LiteralPath "$g\$sx").LastWriteTime = (Get-Date).AddHours(-2)
+    # going back to an older version on a Steam branch: Steam writes its copy and a lower exe version
+    'GAMEFILE-OLD' | Set-Content "$g\$sx" -NoNewline
+    Copy-Item (Join-Path $PSHOME 'System.Management.Automation.dll') $exe -Force
+    & $writeAcf 90 '2_5_old' ([DateTimeOffset]::Now.ToUnixTimeSeconds())
+    Check (Test-GameChanged) 'T56 a new build and branch are noticed'
+    $l = Sync-GameVersion
+    Check ($l.kind -eq 'rollback' -and $l.to.branch -eq '2_5_old' -and $l.from.build -eq '100' -and $l.to.build -eq '90') "T56 kind $($l.kind), branch $($l.to.branch), build $($l.from.build) to $($l.to.build)"
+    Check ((& $cont $sx) -eq 'MODCOPY' -and ($l.files | Where-Object path -EQ $sx).how -eq 'copied') "T56 the file Steam rewrote has the mod's copy again ($(& $cont $sx))"
+    Check ($null -eq (Sync-GameVersion)) 'T56 a second look: nothing new'
+    # changed after Steam's last update: maybe by hand, so listed but not fixed on its own
+    'MY EDIT' | Set-Content "$g\$sx" -NoNewline
+    & $writeAcf 90 '2_5_old' ([DateTimeOffset]::Now.AddMinutes(-10).ToUnixTimeSeconds())
+    Check (@(Repair-ReplacedGameFiles -SteamOnly).Count -eq 0 -and (& $cont $sx) -eq 'MY EDIT' -and @(Repair-ReplacedGameFiles -Check | Where-Object path -EQ $sx).Count -eq 1) 'T56 a later change is listed, not fixed by itself'
+    Remove-InstalledMod 'ModSt'
+    $w = Get-GameWatch; $w.last = [ordered]@{ kind = 'update'; from = @{ version = '2.5' }; to = @{ version = '2.51' }; at = (Get-Date).ToString('s'); files = @() }; Save-GameWatch $w
+    Check ((Get-RollbackBranch) -eq '2_5_old') "T56 the branch to go back to after an update: $(Get-RollbackBranch)"
+    $t1 = (Get-Date).AddMinutes(5)
+    $r4f = "$g\red4ext\logs\red4ext-$($t1.ToString('yyyy-MM-dd-HH-mm-ss')).log"
+    Set-Content $r4f @("[$($t1.ToString('yyyy-MM-dd HH:mm:ss.fff'))] [info    ] [ 1] [RED4ext] RED4ext (v1.31.1) is initializing...", "[$($t1.ToString('yyyy-MM-dd HH:mm:ss.fff'))] [info    ] [ 1] [RED4ext] Product version: 2.51",
+        "[$($t1.ToString('yyyy-MM-dd HH:mm:ss.fff'))] [error   ] [ 1] [RED4ext] Could not attach the hook for init scripts. Detour error code: 6", "[$($t1.ToString('yyyy-MM-dd HH:mm:ss.fff'))] [error   ] [ 1] [RED4ext] RED4ext did not initialize properly")
+    $s4 = Read-R4Session (Get-Item -LiteralPath $r4f)
+    Check ($s4.failed -and $s4.product -eq '2.51') 'T56 RED4ext log: the failed start is noticed'
+    $rep = Get-LaunchReport
+    $ri = @($rep.issues | Where-Object { $_.title -like 'RED4ext could not start*' })[0]
+    Check ($ri -and $ri.level -eq 'bad' -and $ri.detail -match '2_5_old') "T56 launch report explains it and names the branch: $($ri.title)"
+    Remove-Item -LiteralPath $r4f -Force
+    # the server test starts from a first look
+    Remove-Item -LiteralPath (Join-Path (Get-CpPaths).state 'game.json') -Force
+
     Write-Host '--- T33: the server refuses requests without the token, from another host or another web page'
     Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'server.ps1') $Sb; Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'ui') $Sb -Recurse
     $env:CPMODS_NOLAUNCH = '1'

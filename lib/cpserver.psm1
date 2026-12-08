@@ -68,6 +68,11 @@ Use-Lock { Invoke-RestorePoint "$($P.id)" $Job }
     saves       = @'
 param($Job, $P, $Shared)
 if ("$($P.op)" -eq 'restore') { return (Restore-Saves "$($P.id)" @($P.names | Where-Object { $_ })) }
+if ("$($P.op)" -eq 'exit') {
+    $x = Invoke-ExitBackup
+    if (-not $x) { return 'Copies after playing are off' }
+    return "$(if ($x.saves) { "Copied $(@($x.saves.saves).Count) saves" } else { 'Saves unchanged' }), $(if ($x.settings) { "settings copied ($($x.settings.count) files)" } else { 'settings unchanged' })"
+}
 $r = if ("$($P.op)" -eq 'auto') { Invoke-AutoSaveBackup 'The game started with changed mods' } elseif ("$($P.op)" -eq 'protect') { Invoke-ProtectedSaveBackup } else { Backup-Saves 'Made by you' }
 if ($r) { "Copied $(@($r.saves).Count) saves" } else { 'No saves needed copying' }
 '@
@@ -115,6 +120,15 @@ Use-Lock { Invoke-Profile "$($P.name)" $Job }
 param($Job, $P, $Shared)
 try { Use-Lock { Invoke-ModPack $P.pack @($P.use) $Job -Start -Files $P.files -TurnOn $P.on } }
 finally { $Shared.cache.Remove('fwupdates') }
+'@
+    # Steam changed the game (sync), or the Game page asked to put the mods' copies back in game files (repair)
+    gamefiles   = @'
+param($Job, $P, $Shared)
+$Shared.cache.Remove('fwupdates')
+if ("$($P.op)" -eq 'repair') { $r = @(Use-Lock { Repair-ReplacedGameFiles }) }
+else { $l = Sync-GameVersion; if (-not $l) { return 'No change' }; $r = @($l.files) }
+$ok = @($r | Where-Object { -not $_.error }).Count; $bad = @($r | Where-Object { $_.error })
+"$(if ($r.Count) { "Put the mods' copies back in $ok game file$(if ($ok -ne 1) { 's' })" } else { 'No game file needed it' })$(if ($bad) { "; $($bad.Count) could not be: $($bad[0].error)" })"
 '@
     # the new version swaps in once this server has quit, then opens again
     update      = @'
@@ -232,7 +246,7 @@ function Get-UiStateKey($Shared) {
     $p = Get-CpPaths
     $sb = [Text.StringBuilder]::new()
     $man = Get-Cached $Shared 'manifest' 3600 { "$(([IO.File]::ReadAllText((Join-Path $p.root 'config.json')) | ConvertFrom-Json).steamManifest)" }
-    foreach ($f in (Join-Path $p.state 'mods.json'), (Join-Path $p.state 'settings.json'), (Join-Path $p.state 'bisect.json'), (Join-Path $p.state 'vanilla.json'), (Join-Path $p.state 'nexus.key'), (Join-Path $p.state 'profiles.json'), (Join-Path $p.root 'queue.json'), (Join-Path $p.app 'frameworks.json'), $p.downloads, (Join-Path $p.game 'bin\x64\Cyberpunk2077.exe'), $man) {
+    foreach ($f in (Join-Path $p.state 'mods.json'), (Join-Path $p.state 'settings.json'), (Join-Path $p.state 'bisect.json'), (Join-Path $p.state 'vanilla.json'), (Join-Path $p.state 'game.json'), (Join-Path $p.state 'nexus.key'), (Join-Path $p.state 'profiles.json'), (Join-Path $p.root 'queue.json'), (Join-Path $p.app 'frameworks.json'), $p.downloads, (Join-Path $p.game 'bin\x64\Cyberpunk2077.exe'), $man) {
         if ($f) { [void]$sb.Append([IO.File]::GetLastWriteTimeUtc($f).Ticks).Append('|') }
     }
     $jobs = @($Shared.jobs.Clone().Values)
@@ -380,6 +394,7 @@ function Get-UiState($Shared) {
     [ordered]@{
         version    = Get-CpVersion
         game       = Get-GameState
+        gameWatch  = (Get-GameWatch).last
         settings   = Get-CpSettings
         key        = Test-NexusKey
         handler    = Test-NxmHandler
@@ -432,6 +447,8 @@ function Invoke-GameLaunch([string]$Mode) {
     if ($env:CPMODS_NOLAUNCH) { throw 'Game launch is disabled in this test session' }
     $cfg =[IO.File]::ReadAllText((Join-Path (Get-CpPaths).root 'config.json')) | ConvertFrom-Json
     if (-not $Mode) { $Mode = "$((Get-CpSettings).launchMode)" }
+    # Steam changed the game since cpmods last looked: the mods' copies go back before the game reads its files
+    try { if (Test-GameChanged) { [void](Sync-GameVersion) } } catch { Write-Note "Game check before the launch: $($_.Exception.Message)" }
     [void](Invoke-AutoSaveBackup 'Before a launch with changed mods')
     try { [void](Invoke-ProtectedSaveBackup) } catch { Write-Note "Protected saves copy failed: $($_.Exception.Message)" }
     # launch through explorer so Steam/the game never become children of this hidden server process
@@ -588,6 +605,27 @@ function Invoke-CpRequest {
                 if (-not $env:CPMODS_NOLAUNCH) { Open-Folder $r.dir $r.report }
                 Send-Json $Ctx $r
             }
+            'GET /api/gamefiles' {
+                $w = Get-GameWatch
+                # the game's settings to bring back after a change: the newest copy made on this game version before it, else the newest before it
+                $before = if ($w.last) { [datetime]$w.last.at } else { [datetime]::MaxValue }
+                $cands = @(Get-SettingsBackups | Where-Object { $_.game -and [datetime]$_.at -lt $before })
+                $set = @($cands | Where-Object { $w.seen -and $_.gameKey -eq (Get-GameKey $w.seen) })[0]
+                if (-not $set) { $set = $cands[0] }
+                Send-Json $Ctx @{ last = $w.last; seen = $w.seen; pending = @(Repair-ReplacedGameFiles -Check); branch = Get-RollbackBranch; settings = $(if ($set) { @{ id = $set.id; at = $set.at; reason = $set.reason } }) }
+            }
+            'POST /api/gamefiles' {
+                switch ("$($b.op)") {
+                    'repair' {
+                        if ((Get-GameState).running) { throw 'Close the game first' }
+                        $j = Start-CpJob $Shared 'gamefiles' 'Putting your mods'' copies back in game files' @{ op = 'repair' }
+                        Send-Json $Ctx @{ ok = $true; job = $j.id }
+                    }
+                    'done' { $w = Get-GameWatch; if ($w.last) { $w.last.done = $true; Save-GameWatch $w }; Send-Json $Ctx @{ ok = $true } }
+                    'settings' { Send-Json $Ctx (Use-Lock { Restore-ModSettings "$($b.id)" -Only 'user\UserSettings.json' }) }
+                    default { throw "Unknown op $($b.op)" }
+                }
+            }
             'POST /api/patch' {
                 if ("$($b.op)" -ne 'detect') { throw "Unknown op $($b.op)" }
                 Send-Json $Ctx (Update-PatchInfo -Force:([bool]$b.force))
@@ -725,7 +763,7 @@ function Invoke-CpRequest {
                 switch ("$($b.op)") {
                     'play' { Invoke-GameLaunch "$($b.mode)" }
                     'package' {
-                        $set = if ($b.settings) { Join-Path (Get-SettingsBackupDir) "$((Backup-ModSettings 'manual' 'For the share package').id).zip" } else { $null }
+                        $set = if ($b.settings) { Join-Path (Get-SettingsBackupDir) "$((Backup-ModSettings 'manual' 'For the share package' -NoGame).id).zip" } else { $null }
                         $zip = New-CpPackage -NoModList:([bool]$b.appOnly) -SettingsZip $set
                         Open-Folder (Split-Path $zip) $zip
                         Send-Json $Ctx @{ ok = $true; path = $zip }; return

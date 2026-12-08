@@ -192,7 +192,11 @@ function Update-GameLean {
             # a playthrough marked "copy before every launch", also when the game starts from Steam (a copy made at Play is not repeated)
             if (@((Get-Playthroughs).Values | Where-Object { $_.protect }).Count) { [void](Start-CpJob $shared 'saves' 'Copying protected saves' @{ op = 'protect' }) }
         }
-        elseif ((Get-VanillaState).gameSeen) { [void](Start-CpJob $shared 'vanilla' 'Bringing your mods back' @{ op = 'restore' }) }
+        else {
+            # after playing: manual saves and settings are copied when they changed
+            if ((Get-CpSettings).exitBackup -ne $false) { [void](Start-CpJob $shared 'saves' 'Copying saves and settings after playing' @{ op = 'exit' }) }
+            if ((Get-VanillaState).gameSeen) { [void](Start-CpJob $shared 'vanilla' 'Bringing your mods back' @{ op = 'restore' }) }
+        }
     }
     catch { Write-Note "Game watch: $($_.Exception.Message)" }
     $on = $run -and (Get-UiPerf).lean -ne $false
@@ -202,6 +206,23 @@ function Update-GameLean {
     if ($on) { Invoke-Trim; Clear-WorkingSet; Write-Note 'Game started: light mode on' } else { Write-Note 'Game closed: light mode off' }
 }
 
+# Steam changed the game (an update, going back to an older version, a branch switch): looked at every 30 s while the
+# game is closed; the mods' copies go back in the game files Steam rewrote (gamefiles job)
+$gw = @{ check = [datetime]::MinValue }
+function Update-GameWatch {
+    $now = [datetime]::UtcNow
+    if (($now - $gw.check).TotalSeconds -lt 30 -or $shared.gameRun) { return }
+    $gw.check = $now
+    try {
+        if (-not (Get-GameWatch).seen) { [void](Sync-GameVersion); return }
+        if (@($shared.jobs.Clone().Values | Where-Object { $_.kind -eq 'gamefiles' -and $_.status -eq 'running' }).Count) { return }
+        if (Test-GameChanged) { [void](Start-CpJob $shared 'gamefiles' 'Checking game files after Steam changed the game' @{ op = 'sync' }) }
+    }
+    catch { Write-Note "Game version check: $($_.Exception.Message)" }
+}
+
+# the first look before any request: a change Steam made while cpmods was closed is handled before the page shows
+Update-GameWatch
 if ($Open) { Request-CpWindow $shared; if ($shared.winShow) { $win = Start-WinThread } }
 # a launch without mods that never ended properly: mods come back (not within 3 minutes: the game may still be starting)
 try {
@@ -236,6 +257,7 @@ try {
             if ($shared.winFocus) { $shared.winFocus = $false; try { Add-CpFgType; [void][CpFg]::Focus([IntPtr][long]$shared.winHwnd) } catch { } }
             while ($shared.urls.Count) { $u = "$($shared.urls[0])"; $shared.urls.RemoveAt(0); try { Open-CpLink $u } catch { } }
             Update-GameLean
+            Update-GameWatch
             if ($waiters.Count) { Update-Waiters }
             $now = [datetime]::UtcNow
             if ($shared.trimNow) { $shared.trimNow = $false; Invoke-Trim; Clear-WorkingSet; $me.Refresh(); $trim.base = $me.PrivateMemorySize64; $trim.at = $now }

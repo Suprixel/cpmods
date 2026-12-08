@@ -292,14 +292,15 @@ function Backup-Saves([string]$Reason, [string]$SavesDir, [string[]]$Names, [int
     }
     if ($Kind) { $info.kind = $Kind; $info.psig = $Sig; $info.pts = @($Pts) }
     Write-JsonFile (Join-Path $dest 'info.json') $info
-    # oldest copies beyond the limit go (cpmods' own copies only); copies of protected playthroughs keep their own 10
-    $mine = $Kind -eq 'protect'
-    $keep = if ($mine) { 10 } else { [Math]::Max(1, [int](Get-CpSettings).saveKeep) }
+    # oldest copies beyond the limit go (cpmods' own copies only); copies of protected playthroughs and copies made after
+    # playing keep their own 10 each
+    $pool = "$Kind"
+    $keep = if ($pool -in 'protect', 'exit') { 10 } else { [Math]::Max(1, [int](Get-CpSettings).saveKeep) }
     if (-not $NoPrune) {
         # a copy without its info file yet is still being written by another job (left alone for an hour)
         $same = @(Get-ChildItem -LiteralPath $root -Directory | Sort-Object Name -Descending | Where-Object {
                 $i = try { Read-JsonFile (Join-Path $_.FullName 'info.json') } catch { $null }
-                if ($i -isnot [Collections.IDictionary]) { -not $mine -and $_.LastWriteTime -lt (Get-Date).AddHours(-1) } else { ($i.kind -eq 'protect') -eq $mine } })
+                if ($i -isnot [Collections.IDictionary]) { -not $pool -and $_.LastWriteTime -lt (Get-Date).AddHours(-1) } else { "$($i.kind)" -eq $pool } })
         foreach ($old in @($same | Select-Object -Skip $keep)) { Remove-Item -LiteralPath $old.FullName -Recurse -Force }
     }
     Write-Note "Backed up $($saves.Count) saves ($Reason)"
@@ -323,6 +324,24 @@ function Test-SaveBackupDue {
 function Invoke-AutoSaveBackup([string]$Reason, [string]$SavesDir) {
     try { if (Test-SaveBackupDue) { Backup-Saves $Reason $SavesDir } else { $null } }
     catch { Write-Note "Save backup failed: $($_.Exception.Message)"; $null }
+}
+# after playing: the manual saves and the newest save, copied when one of them changed since the last copy after playing;
+# and the settings (mods' and the game's own), when they changed
+function Invoke-ExitBackup([string]$SavesDir) {
+    if ((Get-CpSettings).exitBackup -eq $false) { return $null }
+    $r = [ordered]@{ saves = $null; settings = $null }
+    try {
+        if (-not $SavesDir) { $SavesDir = (Get-GameLocations).saves }
+        $list = @(Get-ChildItem -LiteralPath $SavesDir -Directory -ErrorAction Stop | ForEach-Object { $d = Join-Path $_.FullName 'sav.dat'; if ([IO.File]::Exists($d)) { [pscustomobject]@{ name = $_.Name; t = [IO.File]::GetLastWriteTimeUtc($d) } } } | Sort-Object t -Descending)
+        $names = @(@($list | Select-Object -First 1 | ForEach-Object name) + @($list | Where-Object { $_.name -like 'ManualSave-*' } | ForEach-Object name) | Select-Object -Unique)
+        $sig = (@($list | Where-Object { $names -contains $_.name } | Sort-Object name | ForEach-Object { "$($_.name)|$($_.t.Ticks)" }) -join ';')
+        $last = @(Get-SaveBackups | Where-Object { $_.kind -eq 'exit' })[0]
+        if ($names -and -not ($last -and $last.psig -eq $sig)) { $r.saves = Backup-Saves 'After playing: manual saves and the newest save' $SavesDir -Names $names -Kind 'exit' -Sig $sig }
+    }
+    catch { Write-Note "Save copy after playing failed: $($_.Exception.Message)" }
+    # while playing without mods their files are set aside: nothing to copy until they are back
+    if (-not (Get-VanillaState)) { try { $r.settings = Backup-ModSettings 'exit' 'After playing' } catch { Write-Note "Settings copy after playing failed: $($_.Exception.Message)" } }
+    $r
 }
 # copies saves back; the current versions of those saves are copied aside first, so this can be undone
 function Restore-Saves([string]$Id, [string[]]$Names, [string]$SavesDir) {
@@ -405,6 +424,9 @@ $script:UntrackedExt = '.json', '.ini', '.toml', '.yaml', '.yml', '.sqlite3', '.
 $script:EditedExt = '.json', '.ini', '.toml', '.yaml', '.yml', '.cfg', '.conf', '.reds', '.lua', '.xml', '.txt'
 $script:SettingsRoots = 'bin\x64\plugins\cyber_engine_tweaks', 'red4ext\plugins', 'r6\scripts', 'r6\tweaks', 'r6\input', 'engine\config'
 function Get-SettingsBackupDir { Get-SafetyDir 'settings' }
+# the game's own settings (graphics, FOV, crowd density, key bindings) live outside the game folder: kept as this entry
+$script:UserSettingsRel = 'user\UserSettings.json'
+function Resolve-SettingsFile([string]$Rel) { if ($Rel -eq $script:UserSettingsRel) { Join-Path (Get-GameLocations).config 'UserSettings.json' } else { Join-Path (Get-CpPaths).game $Rel } }
 # a settings file may only live in mod folders: guards restores and imported zips
 function Test-SettingsPath([string]$Rel) {
     $r = "$Rel" -replace '/', '\'
@@ -495,25 +517,8 @@ function Get-EditUndoFile([string]$Name, [string]$Rel) { Join-Path (Get-SafetyDi
 # the file as the mod's download has it, or $null (not from an archive, download deleted, file written by the mod itself)
 function Get-ModFileDefault([string]$Name, [string]$Rel) {
     $m = @((Get-State).mods | Where-Object { $_.name -eq $Name })[0]
-    if (-not $m -or -not $m.archive -or -not [IO.File]::Exists("$($m.archive)")) { return $null }
-    $want = $Rel.ToLower()
-    $hits = @(Get-ArchiveFileList "$($m.archive)" | Where-Object { -not $_.dir } | ForEach-Object { $p = "$($_.path)" -replace '/', '\'; $l = $p.ToLower(); if ($l -eq $want -or $l.EndsWith("\$want")) { $p } })
-    if (-not $hits) { return $null }
-    $pick = @($hits | Where-Object { $m.sub -and $_.StartsWith("$($m.sub)", [StringComparison]::OrdinalIgnoreCase) })[0]
-    if (-not $pick) { $pick = @($hits | Sort-Object Length)[0] }
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ('cpmods-def-' + [guid]::NewGuid().ToString('N'))
-    try {
-        $z = Get-7z
-        if ($z) { [void](& $z x -y -p -spd "-o$tmp" -- "$($m.archive)" $pick 2>&1) }
-        else {
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            $zf = [IO.Compression.ZipFile]::OpenRead("$($m.archive)")
-            try { $e = @($zf.Entries | Where-Object { ($_.FullName -replace '/', '\') -eq $pick })[0]; if ($e) { [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName((Join-Path $tmp $pick))); [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $tmp $pick)) } }
-            finally { $zf.Dispose() }
-        }
-        $f = Join-Path $tmp $pick
-        if ([IO.File]::Exists($f)) { [IO.File]::ReadAllText($f) } else { $null }
-    }
+    try { $f = Expand-ModFile $m $Rel $tmp; if ($f) { [IO.File]::ReadAllText($f) } else { $null } }
     finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }
 function Read-ModEditFile([string]$Name, [string]$Path) {
@@ -549,10 +554,15 @@ function Save-ModEditFile([string]$Name, [string]$Path, [string]$Text, [switch]$
     Read-ModEditFile $Name $f.rel
 }
 
-function Backup-ModSettings([string]$Kind = 'manual', [string]$Reason = '') {
+# -NoGame: without the game's own settings (a package for someone else: their screen and keys differ).
+# Kind exit (after playing): $null when nothing changed since the last one
+function Backup-ModSettings([string]$Kind = 'manual', [string]$Reason = '', [switch]$NoGame) {
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-    $g = (Get-CpPaths).game
     $files = @(Get-ModSettingsFiles)
+    if (-not $NoGame -and [IO.File]::Exists((Resolve-SettingsFile $script:UserSettingsRel))) { $files += [ordered]@{ path = $script:UserSettingsRel; mod = $null; version = $null; tracked = $false } }
+    $sig = (@($files | ForEach-Object { $fi = [IO.FileInfo]::new((Resolve-SettingsFile $_.path)); "$($_.path)|$($fi.Length)|$($fi.LastWriteTimeUtc.Ticks)" }) -join ';')
+    $sig = [Convert]::ToHexString([Security.Cryptography.SHA1]::HashData([Text.Encoding]::UTF8.GetBytes($sig)))
+    if ($Kind -eq 'exit' -and (@(Get-SettingsBackups | Where-Object { $_.kind -eq 'exit' })[0]).sig -eq $sig) { return $null }
     $dir = Get-SettingsBackupDir
     $id = New-SafetyId $dir '.zip'
     $zipPath = Join-Path $dir "$id.zip"
@@ -560,18 +570,18 @@ function Backup-ModSettings([string]$Kind = 'manual', [string]$Reason = '') {
     $z = [IO.Compression.ZipFile]::Open($zipPath, 'Create')
     try {
         foreach ($f in $files) {
-            try { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, (Join-Path $g $f.path), ($f.path -replace '\\', '/')); $done.Add($f) }
+            try { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, (Resolve-SettingsFile $f.path), ($f.path -replace '\\', '/')); $done.Add($f) }
             catch { Write-Note "  settings backup skipped $($f.path): $($_.Exception.Message)" DarkGray }
         }
-        $man = [ordered]@{ format = 'cpmods-settings'; version = 1; at = (Get-Date).ToString('s'); kind = $Kind; reason = $Reason; files = @($done) }
+        $man = [ordered]@{ format = 'cpmods-settings'; version = 1; at = (Get-Date).ToString('s'); kind = $Kind; reason = $Reason; files = @($done); sig = $sig; game = (Get-GameKey (Get-GameState)) }
         $sw = [IO.StreamWriter]::new($z.CreateEntry('manifest.json').Open(), [Text.UTF8Encoding]::new($false))
         try { $sw.Write((ConvertTo-Json -InputObject $man -Depth 6)) } finally { $sw.Dispose() }
     }
     finally { $z.Dispose() }
-    # keep 10 automatic and 20 other backups
-    $man2 = 0; $auto = 0
+    # keep 10 automatic, 10 after playing and 20 other backups
+    $man2 = 0; $auto = 0; $exit = 0
     foreach ($b in @(Get-SettingsBackups)) {
-        $over = if ($b.kind -eq 'auto') { ++$auto -gt 10 } else { ++$man2 -gt 20 }
+        $over = if ($b.kind -eq 'auto') { ++$auto -gt 10 } elseif ($b.kind -eq 'exit') { ++$exit -gt 10 } else { ++$man2 -gt 20 }
         if ($over) { Remove-Item -LiteralPath (Join-Path $dir "$($b.id).zip") -Force -ErrorAction SilentlyContinue }
     }
     Write-Note "Mod settings backup: $($done.Count) files ($Reason)"
@@ -595,25 +605,27 @@ function Get-SettingsBackups {
     $dir = Get-SettingsBackupDir
     @(Get-ChildItem -LiteralPath $dir -Filter *.zip -File | Sort-Object Name -Descending | ForEach-Object {
             $m = try { Read-SettingsManifest $_.FullName } catch { $null }
-            if ($m) { [ordered]@{ id = $_.BaseName; at = $m.at; kind = $m.kind; reason = $m.reason; count = @($m.files).Count; size = $_.Length } }
+            if ($m) { [ordered]@{ id = $_.BaseName; at = $m.at; kind = $m.kind; reason = $m.reason; count = @($m.files).Count; size = $_.Length; sig = $m.sig; gameKey = $m.game; game = [bool](@($m.files) | Where-Object { $_.path -eq $script:UserSettingsRel }) } }
         })
 }
 
 # -Preview: what would be written and what is skipped (mod gone, or a newer version whose config may differ)
-function Restore-ModSettings([string]$Id, [switch]$Preview) {
+# -Only: just these entries (user\UserSettings.json: the game's own settings)
+function Restore-ModSettings([string]$Id, [switch]$Preview, [string[]]$Only) {
     Assert-SafetyId $Id
     $zipPath = Join-Path (Get-SettingsBackupDir) "$Id.zip"
     if (-not (Test-Path -LiteralPath $zipPath)) { throw 'That backup no longer exists' }
-    $g = (Get-CpPaths).game
     $man = Read-SettingsManifest $zipPath
     $mods = @{}; foreach ($m in (Get-State).mods) { $mods[$m.name] = $m }
     $write = [Collections.Generic.List[object]]::new(); $skip = [Collections.Generic.List[object]]::new()
     foreach ($f in @($man.files)) {
         $rel = "$($f.path)" -replace '/', '\'
-        $why = if (-not (Test-SettingsPath $rel)) { 'not in a mod folder' }
+        if ($Only -and $Only -notcontains $rel) { continue }
+        $why = if ($rel -eq $script:UserSettingsRel) { if ($man.kind -eq 'imported') { 'game settings from someone else' } }
+        elseif (-not (Test-SettingsPath $rel)) { 'not in a mod folder' }
         elseif ($f.mod -and -not $mods.ContainsKey($f.mod)) { "$($f.mod) is not installed" }
         elseif ($f.tracked -and $f.mod -and "$($mods[$f.mod].version)" -ne "$($f.version)") { "$($f.mod) changed from $($f.version) to $($mods[$f.mod].version), so the old file may not fit" }
-        elseif (-not (Test-Path -LiteralPath (Split-Path (Join-Path $g $rel)) -PathType Container)) { 'its folder is gone' }
+        elseif (-not (Test-Path -LiteralPath (Split-Path (Resolve-SettingsFile $rel)) -PathType Container)) { 'its folder is gone' }
         else { $null }
         if ($why) { $skip.Add([ordered]@{ path = $rel; why = $why }) } else { $write.Add([ordered]@{ path = $rel; mod = $f.mod }) }
     }
@@ -626,7 +638,7 @@ function Restore-ModSettings([string]$Id, [switch]$Preview) {
     try {
         foreach ($w in $write) {
             $e = $z.GetEntry(($w.path -replace '\\', '/'))
-            if ($e) { [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $g $w.path), $true) }
+            if ($e) { [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Resolve-SettingsFile $w.path), $true) }
         }
     }
     finally { $z.Dispose() }
@@ -647,11 +659,12 @@ function Import-ModSettings([string]$Base64) {
     [IO.File]::WriteAllBytes($tmp, $bytes)
     try {
         $man = Read-SettingsManifest $tmp
-        $bad = @(@($man.files) | Where-Object { -not (Test-SettingsPath $_.path) })
+        $bad = @(@($man.files) | Where-Object { $_.path -ne $script:UserSettingsRel -and -not (Test-SettingsPath $_.path) })
         if ($bad) { throw "It holds files outside mod folders ($($bad[0].path))" }
-        # someone else's file: any .lua (CET mods load more than init.lua) or .reds script is mod code, not a setting; left out
+        # someone else's file: any .lua (CET mods load more than init.lua) or .reds script is mod code, not a setting, and
+        # their game settings (screen, keys) are theirs; left out
         $all = @($man.files)
-        $man.files = @($all | Where-Object { "$($_.path)" -notmatch '(?i)\.(lua|reds)$' })
+        $man.files = @($all | Where-Object { "$($_.path)" -notmatch '(?i)\.(lua|reds)$' -and "$($_.path)" -ne $script:UserSettingsRel })
         $code = $all.Count - @($man.files).Count
         $man.kind = 'imported'; $man.reason = 'Imported file'
         $z = [IO.Compression.ZipFile]::Open($tmp, 'Update')
