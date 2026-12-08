@@ -682,8 +682,9 @@
       if (bs.phase === 'done') bn.push(`<div class="banner info">${ic('bug')}<span><b>Troubleshooting finished.</b> ${bs.outcome === 'found' ? `The problem points to ${h(bs.culprit)}.` : 'See the result on the Reports page.'}</span><button class="btn sm" data-act="go" data-page="reports">Open</button></div>`);
       else bn.push(`<div class="banner info">${ic('bug')}<span><b>Troubleshooting, round ${+bs.round}:</b> ${plural((bs.suspects || []).length, 'mod')} still suspected. Launch the game, then tell cpmods whether the problem happened.</span><button class="btn sm primary" data-act="go" data-page="reports">Answer</button></div>`);
     }
-    const pd = patchDay();
-    if (pd && S.page !== 'game') bn.push(`<div class="banner">${ic('alert')}<span><b>Cyberpunk updated to ${h(pd.to)}.</b> Mods with code may need an update before they work again.</span><button class="btn sm" data-act="go" data-page="game">See which</button><button class="btn sm ghost" data-act="patch-done" title="Hides this notice">Done</button></div>`);
+    const pd = patchDay(), gc = gameChange();
+    if (gc && S.page !== 'game') bn.push(`<div class="banner${gc.bad ? ' bad' : ''}">${ic('alert')}<span><b>${h(gc.title)}.</b> ${h(gc.text)}</span><button class="btn sm" data-act="go" data-page="game">Open the Game page</button><button class="btn sm ghost" data-act="gw-done" title="Hides this notice">Done</button></div>`);
+    if (pd && !gc && S.page !== 'game') bn.push(`<div class="banner">${ic('alert')}<span><b>Cyberpunk updated to ${h(pd.to)}.</b> Mods with code may need an update before they work again.</span><button class="btn sm" data-act="go" data-page="game">See which</button><button class="btn sm ghost" data-act="patch-done" title="Hides this notice">Done</button></div>`);
     if (g && g.missing) bn.push(`<div class="banner bad">Cyberpunk 2077 is not in ${h(st.paths.game)} any more. If you moved it, run Install.cmd again so cpmods finds it.</div>`);
     if (g && g.updatePending) bn.push(`<div class="banner">Steam has a Cyberpunk update pending. Downloads wait and installs are blocked until the game is updated.</div>`);
     if (g && g.running) bn.push('<div class="banner">The game is running. Installs and removals wait until you close it.</div>');
@@ -1907,6 +1908,38 @@
   const patchName = v => { const m = /^(\d+)\.(\d+?)0*([a-z]?)$/.exec(String(v || '').trim()); return m ? `${m[1]}.${m[2]}${m[3]}` : String(v || '').trim(); };
   // the game updated in the last 30 days (until "Done")
   function patchDay() { const s = S.st && S.st.settings, at = s && s.patchPrev && toDate(s.patchAt); return at && Date.now() - at < 30 * 864e5 ? { from: s.patchPrev, to: s.patchLabel, at } : null; }
+  // Steam changed the game (an update, going back to an older version, a branch switch) in the last 14 days, until "Done"
+  function gameChange() {
+    const l = S.st && S.st.gameWatch, at = l && !l.done && toDate(l.at);
+    if (!at || Date.now() - at > 14 * 864e5) return null;
+    const f = arr(l.files), ok = f.filter(x => !x.error).length, bad = f.length - ok, to = l.to || {}, from = l.from || {};
+    const title = l.kind === 'rollback' ? `Cyberpunk went back from ${from.version} to ${to.version}` : l.kind === 'update' ? `Cyberpunk updated from ${from.version} to ${to.version}` : `Steam changed the game files (build ${from.build} to ${to.build})`;
+    const text = (to.branch ? `Steam branch ${to.branch}. ` : '') + (l.kind === 'update' ? 'Mods with code may need an update before they work again. ' : '')
+      + (ok ? `cpmods put your mods' copies back in ${plural(ok, 'game file')} Steam wrote over. ` : '') + (bad ? `${plural(bad, 'file')} could not be fixed: see the Game page.` : '');
+    return { title, text, bad };
+  }
+  // game files your mods replace (settings lists, input files): Steam writes its own copy over them when the game changes
+  async function loadGameFiles() {
+    const w = S.st && S.st.gameWatch ? S.st.gameWatch.at : null;
+    S.gf = Object.assign(S.gf || {}, { loading: true });
+    try { S.gf = { data: await api('/api/gamefiles'), at: Date.now(), w }; } catch (e) { S.gf = { error: e.message, at: Date.now(), w }; }
+    if ($('#g-patch-body')) renderPatchCard();
+  }
+  function gameFilesHtml() {
+    const G = S.gf;
+    if (!G || !G.data) return G && G.error ? `<div class="err">${h(G.error)}</div>` : '';
+    const d = G.data, l = d.last, pend = arr(d.pending), out = [];
+    if (l) {
+      const f = arr(l.files), to = l.to || {}, from = l.from || {};
+      const what = l.kind === 'rollback' ? `Cyberpunk went back from ${h(from.version)} to ${h(to.version)}` : l.kind === 'update' ? `Cyberpunk updated from ${h(from.version)} to ${h(to.version)}` : `Steam changed the game files (build ${h(from.build)} to ${h(to.build)})`;
+      out.push(`<p class="gm-note"><b>${what}</b> ${h(fmtWhen(l.at))}${to.branch ? `, branch <code>${h(to.branch)}</code>` : ''}. ${f.length ? 'Game files your mods replace that Steam wrote over:' : 'No game file your mods replace needed fixing.'}</p>`);
+      if (f.length) out.push(`<div class="gm-list">${f.map(x => `<div class="gm-li"><span class="pill ${x.error ? 'bad' : 'ok'}">${x.error ? 'Not fixed' : x.how === 'combined' ? 'Combined' : 'Put back'}</span><code title="${h(x.path)}">${h(x.path.split('\\').pop())}</code><span class="dim small">${h(x.error || (x.how === 'combined' ? 'The game\'s new copy with the changes of ' : 'The copy of ') + arr(x.mods).join(', '))}</span></div>`).join('')}</div>`);
+      if (l.kind === 'update' && d.branch) out.push(`<p class="dim small gm-note">If your mods do not load on ${h(to.version)} yet, you can go back: in Steam, Cyberpunk 2077 &gt; Properties &gt; Game Versions &amp; Betas, pick <code>${h(d.branch)}</code>. cpmods fixes the game files again once Steam is done.</p>`);
+      if (d.settings) out.push(`<p class="dim small gm-note">If FOV, crowd density or other options were reset, bring back your game settings from ${h(fmtWhen(d.settings.at))}. <button class="link-btn" data-act="gf-settings" data-id="${h(d.settings.id)}">Restore game settings</button></p>`);
+    }
+    if (pend.length) out.push(callout('warn', `<b>${plural(pend.length, 'game file')} your mods replace ${pend.length === 1 ? 'was' : 'were'} written over</b> (by Steam's Verify integrity, or by hand): ${pend.map(x => `<code title="${h(x.path)}">${h(x.path.split('\\').pop())}</code>`).join(', ')}. <button class="link-btn" data-act="gf-repair">Put the mods' copies back</button>`));
+    return out.join('');
+  }
   // mods with code not updated since the patch came out, worst first (from the compatibility check); null until it ran
   function outdatedIssues() {
     const c = S.lib.compat;
@@ -1933,6 +1966,7 @@
       <div class="kv gm-kv"><span>Mods checked against</span><b>Patch ${h(s.patchLabel)}, released ${h(fmtDate(s.patchDate))}${src ? ` <span class="dim small">(${src})</span>` : ''}</b><button class="link-btn" data-act="patch-edit" data-v="1">Change</button></div>`;
     if (S.patchEdit) html += `<div class="toolbar gm-edit"><input type="text" id="s-label" value="${h(s.patchLabel)}" style="width:96px" aria-label="Patch"><input type="date" id="s-date" value="${h(s.patchDate)}" aria-label="Release date"><button class="btn sm primary" data-act="patch-save">Save</button><button class="btn sm ghost" data-act="patch-detect" title="Reads the game version and finds the day it came out">Find it again</button><button class="btn sm ghost" data-act="patch-edit" data-v="0">Cancel</button></div>`;
     if (g.version && s.patchAuto === false && gv !== patchName(s.patchLabel)) html += callout('warn', `The game is ${h(gv)} but mods are checked against ${h(s.patchLabel)}. <button class="link-btn" data-act="patch-detect">Use ${h(gv)}</button>`);
+    html += gameFilesHtml();
     if (pd) html += callout('warn', `<b>The game updated from ${h(pd.from)} to ${h(pd.to)}</b> (${h(fmtWhen(pd.at))}). Native plugins and some script mods stop working until their authors update them. Until then, turn them off or play without mods.`);
     if (!out) html += `<p class="dim small gm-note">${S.lib.compat && S.lib.compat.error ? h(S.lib.compat.error) : '<span class="spin"></span> Checking which mods were updated since...'}</p>`;
     else if (!out.length) html += `<p class="gm-ok">${ic('check')}Every mod with code was updated after ${h(s.patchLabel)} came out.</p>`;
@@ -2027,10 +2061,12 @@
     if (!S.lib.compat && !S.lib.compatLoading) ensureCompat(false);
     if (!S.overlays || (!S.overlays.loading && Date.now() - (S.overlays.at || 0) > 60000)) loadOverlays();
     if (!S.folders || (!S.folders.loading && Date.now() - (S.folders.at || 0) > 60000)) loadFolders();
+    if (!S.gf || (!S.gf.loading && (Date.now() - (S.gf.at || 0) > 60000 || S.gf.w !== (st.gameWatch ? st.gameWatch.at : null)))) loadGameFiles();
   }
   function backupSettingsHtml(s) {
     return srow('Automatic restore points', 'Before installs, removals and switches (one per batch), and after a launch that closes normally. Going back switches mods off or on and reinstalls older versions from Downloads.', ssw('autoRestore', s.autoRestore !== false, 'Automatic restore points'))
       + srow('Copy saves before changed launches', 'When the mods changed since the last copy, cpmods copies your newest saves before the game starts. Copies only: saves are never moved.', ssw('saveBackup', s.saveBackup !== false, 'Copy saves before changed launches'))
+      + srow('Copy saves and settings after playing', 'When the game closes, cpmods copies your manual saves and your newest save, and your settings (the mods\' and the game\'s own: graphics, FOV, keys), when they changed. The newest 10 copies of each are kept.', ssw('exitBackup', s.exitBackup !== false, 'Copy saves and settings after playing'))
       + srow('Save copies to keep', 'Older copies are deleted from cpmods\' backup folder.', `<select data-setsel="saveKeep" aria-label="Save copies to keep">${opt([3, 5, 10, 20].map(n => [String(n), String(n)]), String(s.saveKeep || 5))}</select>`)
       + `<div class="toolbar sx-foot"><button class="btn sm" data-act="tool" data-tool="backups">${ic('history')}Open backups</button><button class="btn sm ghost" data-act="bk-point">${ic('plus')}Make a restore point now</button><button class="btn sm ghost" data-act="bk-saves-now">${ic('save')}Copy my saves now</button></div>`;
   }
@@ -4571,6 +4607,12 @@
     'patch-on': () => patchOn(),
     'patch-done': () => saveSettings({ patchPrev: '', patchAt: '' }),
     'overlays-check': () => loadOverlays(),
+    'gf-repair': () => api('/api/gamefiles', { op: 'repair' }).then(() => toast('Putting your mods\' copies back', 'Progress shows in the bar at the bottom.', '', 3000)).catch(e => toast('Could not start', e.message, 'bad', 8000)),
+    'gf-settings': t => api('/api/gamefiles', { op: 'settings', id: t.dataset.id }).then(r => {
+      const n = arr(r.write).length;
+      toast(n ? 'Game settings restored' : 'Nothing restored', n ? 'They apply the next time the game starts. The settings from before are in Backups.' : ((arr(r.skip)[0] || {}).why || 'That backup has no game settings'), n ? 'ok' : 'warn', 8000);
+    }).catch(e => toast('Could not restore the game settings', e.message, 'bad', 8000)),
+    'gw-done': () => api('/api/gamefiles', { op: 'done' }).then(() => refreshState()).catch(e => toast('Could not hide it', e.message, 'bad', 6000)),
     'sys': t => sys(t.dataset.op),
     'win': t => window.chrome.webview.postMessage(t.dataset.v),
     'tb-reload': () => location.reload(),
@@ -4824,6 +4866,7 @@
         if (['restore', 'saves', 'vanilla'].includes(j.kind)) reloadBackups();
         if (j.kind === 'cleanup' || (j.kind === 'saves' && $('#disk-now'))) loadDisk();
         if (j.kind === 'profile') reloadProfiles();
+        if (j.kind === 'gamefiles' && $('#g-patch-body')) loadGameFiles();
         if (j.kind === 'pack' && S.pane && S.pane.kind === 'packs') renderPane();
       }
     }
@@ -4832,7 +4875,7 @@
   function stateSig(st) {
     const lt = st.launch, bs = st.bisect;
     return JSON.stringify([st.mods.map(m => [m.name, m.version, m.fileId, m.fileCount, m.broken, m.size]), st.disabled.map(d => d.name), st.pending.map(p => p.name),
-      st.failed.map(f => [f.name, f.error]), st.queue.map(q => [q.fileId, q.done]), st.downloads.map(d => [d.file, d.status]), st.settings, st.game, st.key, st.handler, (st.browsers || []).length,
+      st.failed.map(f => [f.name, f.error]), st.queue.map(q => [q.fileId, q.done]), st.downloads.map(d => [d.file, d.status]), st.settings, st.game, st.gameWatch, st.key, st.handler, (st.browsers || []).length,
       lt ? [lt.log, lt.result, lt.lastCrash, lt.running] : null, bs ? [bs.round, bs.phase, bs.stepAt, (bs.off || []).length, (bs.errors || []).length] : null, st.vanilla ? [st.vanilla.seen, st.vanilla.parked] : null, needChoice().length,
       st.jobs.some(j => j.kind === 'bisect' && j.status === 'running'), st.profile]);
   }

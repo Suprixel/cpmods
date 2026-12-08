@@ -1,7 +1,7 @@
 # cpmods core: game state, tracked install/remove, frameworks, Nexus API
 $ErrorActionPreference = 'Stop'
 
-$script:AppVersion = '1.16.0'
+$script:AppVersion = '1.17.0'
 # App: the program files. Root: the data (config, state, downloads, backups). They share a folder in a git or older copy
 # (config.json beside the program); an installed copy keeps data in %LOCALAPPDATA%\cpmods, so an update can swap the app folder whole
 $script:App = Split-Path -Parent $PSScriptRoot
@@ -141,7 +141,7 @@ function Get-ArchiveFileList([string]$Archive) {
 function Get-CpSettings {
     # patchFor: game version the patch name and date were found for; patchPrev/patchAt: the version before and when the game updated
     $s = [ordered]@{ patchLabel = '2.5'; patchDate = '2026-10-22'; autoInstall = $true; autoNext = $true; browser = ''; launchMode = 'steam'; reportOnExit = $true; warnRisk = $true
-        askOverwrite = $true; saveBackup = $true; saveKeep = 5; autoRestore = $true; pruneOld = $true; patchAuto = $true; patchFor = ''; patchSource = ''; patchPrev = ''; patchAt = ''
+        askOverwrite = $true; saveBackup = $true; exitBackup = $true; saveKeep = 5; autoRestore = $true; pruneOld = $true; patchAuto = $true; patchFor = ''; patchSource = ''; patchPrev = ''; patchAt = ''
     }
     if (Test-Path -LiteralPath $script:SettingsFile) {
         $j = Read-JsonFile $script:SettingsFile
@@ -159,7 +159,7 @@ function Save-CpSettings($Changes) {
         if (-not $cur.Contains($k)) { continue }
         $v = $Changes[$k]
         if ($k -eq 'patchDate') { [void][datetime]::ParseExact("$v", 'yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture); $v = "$v" }
-        elseif ($k -in 'autoInstall', 'autoNext', 'reportOnExit', 'warnRisk', 'askOverwrite', 'saveBackup', 'autoRestore', 'pruneOld', 'patchAuto') { $v = [bool]$v }
+        elseif ($k -in 'autoInstall', 'autoNext', 'reportOnExit', 'warnRisk', 'askOverwrite', 'saveBackup', 'exitBackup', 'autoRestore', 'pruneOld', 'patchAuto') { $v = [bool]$v }
         elseif ($k -in 'patchFor', 'patchSource', 'patchPrev', 'patchAt') { $v = "$v".Trim() }
         elseif ($k -eq 'saveKeep') { $v = [int]$v; if ($v -lt 1 -or $v -gt 30) { throw 'saveKeep must be 1 to 30' } }
         elseif ($k -eq 'launchMode') { $v = "$v"; if ($v -notin 'steam', 'direct') { throw 'launchMode must be steam or direct' } }
@@ -271,6 +271,8 @@ function Get-GameState {
     [void][int]::TryParse([regex]::Match($man, '"StateFlags"\s+"(\d+)"').Groups[1].Value, [ref]$flags)
     $build = [regex]::Match($man, '"buildid"\s+"(\d+)"').Groups[1].Value
     $target = [regex]::Match($man, '"TargetBuildID"\s+"(\d+)"').Groups[1].Value
+    # the Steam branch installed ("2_5_old" after a rollback in Game Versions & Betas; empty = the current version)
+    $branch = [regex]::Match($man, '"MountedConfig"\s*\{[^}]*"BetaKey"\s+"([^"]*)"').Groups[1].Value
     $vi = if (Test-Path -LiteralPath $exe) { (Get-Item -LiteralPath $exe).VersionInfo } else { $null }
     $procs = @(Get-GameProcesses | ForEach-Object { $_.ProcessName } | Sort-Object -Unique)
     [ordered]@{
@@ -278,6 +280,7 @@ function Get-GameState {
         fileVersion   = $(if ($vi) { $vi.FileVersion } else { $null })
         build         = $build
         target        = $target
+        branch        = $branch
         updatePending = (($flags -band 2) -ne 0) -or ($target -and $target -ne '0' -and $target -ne $build)
         running       = $procs -contains 'Cyberpunk2077'
         procs         = $procs
@@ -479,6 +482,130 @@ function Get-MergedFile($S, [string]$Rel, [string]$NewCopy, $Old, [string]$Tmp) 
     if (-not $base -or $Rel -notlike '*.json') { return $null }
     $ours = if ($Old -and @($Old.files) -contains $Rel) { Get-CopyWithout $S $Old $Rel $Tmp } else { Join-Path $script:Game $Rel }
     try { Merge-JsonText ([IO.File]::ReadAllText($base)) ([IO.File]::ReadAllText($ours)) ([IO.File]::ReadAllText($NewCopy)) } catch { $null }
+}
+
+# one file as the mod's download has it, extracted under $Tmp: its path, or $null (not from an archive, download gone)
+function Expand-ModFile($M, [string]$Rel, [string]$Tmp) {
+    if (-not $M -or -not $M.archive -or -not [IO.File]::Exists("$($M.archive)")) { return $null }
+    $want = $Rel.ToLower()
+    $hits = @(Get-ArchiveFileList "$($M.archive)" | Where-Object { -not $_.dir } | ForEach-Object { $p = "$($_.path)" -replace '/', '\'; $l = $p.ToLower(); if ($l -eq $want -or $l.EndsWith("\$want")) { $p } })
+    if (-not $hits) { return $null }
+    $pick = @($hits | Where-Object { $M.sub -and $_.StartsWith("$($M.sub)", [StringComparison]::OrdinalIgnoreCase) })[0]
+    if (-not $pick) { $pick = @($hits | Sort-Object Length)[0] }
+    $z = Get-7z
+    if ($z) { [void](& $z x -y -p -spd "-o$Tmp" -- "$($M.archive)" $pick 2>&1) }
+    else {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zf = [IO.Compression.ZipFile]::OpenRead("$($M.archive)")
+        try { $e = @($zf.Entries | Where-Object { ($_.FullName -replace '/', '\') -eq $pick })[0]; if ($e) { [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName((Join-Path $Tmp $pick))); [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $Tmp $pick)) } }
+        finally { $zf.Dispose() }
+    }
+    $f = Join-Path $Tmp $pick
+    if ([IO.File]::Exists($f)) { $f } else { $null }
+}
+
+# Game files mods replace, written again by Steam (an update, going back to an older branch, Verify integrity) or by hand.
+# Each one changed since the mod on top was installed gets the mods' copies back: JSON combined with the new game file (the
+# game's own changes stay, the mods win where both changed a value), other files copied. The new game file becomes the
+# saved original, so removing the mods later gives this version's file back.
+# -SteamOnly: files written before Steam's last update ended (a later change may be yours). -Check: list them only.
+function Repair-ReplacedGameFiles([switch]$Check, [switch]$SteamOnly) {
+    $s = Get-State
+    $steamEnd = [datetime]::MaxValue
+    if ($SteamOnly) {
+        $man = if ($script:Cfg.steamManifest -and (Test-Path -LiteralPath $script:Cfg.steamManifest)) { [IO.File]::ReadAllText($script:Cfg.steamManifest) } else { '' }
+        $lu = 0L; [void][long]::TryParse([regex]::Match($man, '"LastUpdated"\s+"(\d+)"').Groups[1].Value, [ref]$lu)
+        # without Steam's record (another store): the game exe, which every update and rollback writes
+        $exe = [IO.FileInfo]::new((Join-Path $script:Game 'bin\x64\Cyberpunk2077.exe'))
+        if (-not $lu -and -not $exe.Exists) { return @() }
+        $steamEnd = if ($lu) { [DateTimeOffset]::FromUnixTimeSeconds($lu).LocalDateTime.AddMinutes(2) } else { $exe.LastWriteTime.AddMinutes(10) }
+    }
+    $out = [Collections.Generic.List[object]]::new()
+    foreach ($rel in @($s.mods | ForEach-Object { @($_.backups) } | Where-Object { $_ } | Sort-Object -Unique)) {
+        $owners = @($s.mods | Where-Object { @($_.files) -contains $rel } | Sort-Object { Get-InstallTime $_ })
+        $dest = Join-Path $script:Game $rel
+        if (-not $owners -or -not (Test-ChangedSinceInstall $owners[-1] $dest)) { continue }
+        if ([IO.File]::GetLastWriteTime($dest) -gt $steamEnd) { continue }
+        # the mods whose copies make the file: the one on top and those it was combined with (not the ones it replaced)
+        $i = $owners.Count - 1
+        while ($i -gt 0 -and @($owners[$i].merged) -contains $rel) { $i-- }
+        $use = @($owners[$i..($owners.Count - 1)])
+        $item = [ordered]@{ path = $rel; mods = @($use | ForEach-Object { $_.name }); how = $null; error = $null }
+        $out.Add($item)
+        if ($Check) { continue }
+        $tmp = Join-Path $script:TmpDir ([guid]::NewGuid().ToString('N'))
+        try {
+            $base = Get-BaseCopy $s $rel
+            $json = $rel -like '*.json' -and $base
+            $copies = @(foreach ($o in $(if ($json) { $use } else { @($use[-1]) })) { [pscustomobject]@{ m = $o; f = (Expand-ModFile $o $rel (Join-Path $tmp (Get-SafeName $o.name))) } })
+            $gone = @($copies | Where-Object { -not $_.f } | ForEach-Object { $_.m.name })
+            if ($gone) { throw "the download of $($gone -join ', ') is gone: reinstall it to put its changes back" }
+            $new = [IO.File]::ReadAllBytes($dest); $newTime = [IO.File]::GetLastWriteTime($dest)
+            $text = $null
+            if ($json) {
+                try {
+                    $orig = [IO.File]::ReadAllText($base); $text = [IO.File]::ReadAllText($dest)
+                    foreach ($c in $copies) {
+                        # the copy saved under this mod (given back when it is removed) follows the new game file too
+                        $ub = Join-Path $script:BkDir (Join-Path (Get-SafeName $c.m.name) $rel)
+                        # dated like the mods' copies (a later removal must not take it for a file changed by hand)
+                        if ((@($c.m.under) | Where-Object { $_ -and $_.path -eq $rel }) -and [IO.File]::Exists($ub)) { [IO.File]::WriteAllText($ub, $text, [Text.UTF8Encoding]::new($false)); [IO.File]::SetLastWriteTime($ub, (Get-InstallTime $owners[0])) }
+                        $text = (Merge-JsonText $orig $text ([IO.File]::ReadAllText($c.f))).text
+                    }
+                }
+                catch { $text = $null; Write-Note "  could not combine $rel with the game's new copy ($($_.Exception.Message)): the mod's copy goes back as it is" DarkYellow }
+            }
+            if ($null -ne $text) { [IO.File]::WriteAllText($dest, $text, [Text.UTF8Encoding]::new($false)); $item.how = 'combined' }
+            else { Copy-Item -LiteralPath $copies[-1].f -Destination $dest -Force; $item.how = 'copied' }
+            if ($base) { [IO.File]::WriteAllBytes($base, $new); [IO.File]::SetLastWriteTime($base, $newTime) }
+            # dated like an install, so it no longer counts as changed
+            [IO.File]::SetLastWriteTime($dest, (Get-InstallTime $owners[-1]))
+            Write-Note "  put the mods' copy back ($($item.how)): $rel" DarkYellow
+        }
+        catch { $item.error = $_.Exception.Message; Write-Note "  could not put back $rel`: $($_.Exception.Message)" Yellow }
+        finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    @($out)
+}
+
+# the game Steam installed (build, version, branch) as last seen, in state\game.json; .last: the latest change
+function Get-GameWatch { $f = Join-Path $script:StateDir 'game.json'; $j = if ([IO.File]::Exists($f)) { try { Read-JsonFile $f } catch { $null } }; if ($j -is [Collections.IDictionary]) { $j } else { [ordered]@{} } }
+function Save-GameWatch($W) { Write-JsonFile (Join-Path $script:StateDir 'game.json') $W }
+function Get-GameKey($G) { "$($G.build)|$($G.fileVersion)|$($G.branch)" }
+# Steam changed the game since the last look (not while it still writes the files or the game runs)
+function Test-GameChanged {
+    $g = Get-GameState
+    if ($g.missing -or $g.running -or $g.updatePending -or -not $g.fileVersion) { return $false }
+    $seen = (Get-GameWatch).seen
+    -not $seen -or (Get-GameKey $seen) -ne (Get-GameKey $g)
+}
+# after an update, a rollback or a branch switch: the mods' copies go back in the files Steam rewrote, and the change is
+# noted for the Game page. $null when nothing changed (the first look only notes the game)
+function Sync-GameVersion {
+    $g = Get-GameState
+    if ($g.missing -or $g.running -or $g.updatePending -or -not $g.fileVersion) { return $null }
+    $w = Get-GameWatch
+    $cur = [ordered]@{ version = Format-PatchVersion $g.version; fileVersion = $g.fileVersion; build = $g.build; branch = $g.branch }
+    $was = $w.seen
+    if ($was -and (Get-GameKey $was) -eq (Get-GameKey $cur)) { return $null }
+    $w.seen = $cur
+    if (-not $was) { Save-GameWatch $w; return $null }
+    $kind = 'build'
+    # the numbers only: some file versions carry text after them
+    $num = { param($v) [version][regex]::Match("$v", '^\d+(\.\d+){1,3}').Value }
+    try { $d = (& $num $cur.fileVersion).CompareTo((& $num $was.fileVersion)); if ($d -gt 0) { $kind = 'update' } elseif ($d -lt 0) { $kind = 'rollback' } } catch { }
+    Write-Note "Steam changed the game ($kind): $($was.version) build $($was.build) -> $($cur.version) build $($cur.build)$(if ($cur.branch) { ", branch $($cur.branch)" })"
+    $files = @(Use-Lock { Repair-ReplacedGameFiles -SteamOnly })
+    $w.last = [ordered]@{ at = (Get-Date).ToString('s'); kind = $kind; from = $was; to = $cur; files = $files; done = $false }
+    Save-GameWatch $w
+    # mods are checked against the version installed now; going back is no patch day
+    try { [void](Update-PatchInfo); if ($kind -ne 'update') { [void](Save-CpSettings @{ patchPrev = ''; patchAt = '' }) } } catch { Write-Note "Patch info: $($_.Exception.Message)" }
+    $w.last
+}
+# the Steam branch of the version before the last update ("2_5_old"; CD Projekt names them that way), or $null
+function Get-RollbackBranch {
+    $l = (Get-GameWatch).last
+    if ($l -and $l.kind -eq 'update' -and "$($l.from.version)" -match '^\d+\.\d+$') { "$($l.from.version -replace '\.', '_')_old" } else { $null }
 }
 
 # Shared files go back to the mod that stays: its copy replaces this one, and the original game file moves to it

@@ -256,7 +256,7 @@ function Get-LibraryFiles {
 
 #region game sessions (RED4ext log = one file per launch)
 function Read-R4Session([IO.FileInfo]$File) {
-    $o = [ordered]@{ log = $File.Name; start = $null; end = $null; exitAt = $null; clean = $false; version = $null; product = $null; fileVersion = $null
+    $o = [ordered]@{ log = $File.Name; start = $null; end = $null; exitAt = $null; clean = $false; version = $null; product = $null; fileVersion = $null; failed = $false
         plugins = [Collections.Generic.List[object]]::new(); count = $null; problems = [Collections.Generic.List[object]]::new(); scc = $null; sccText = $null
     }
     $cur = $null
@@ -275,6 +275,7 @@ function Read-R4Session([IO.FileInfo]$File) {
         elseif ($msg -match '^(\d+) plugin\(s\) loaded') { $o.count = [int]$Matches[1] }
         elseif ($msg -match '^scc invoked successfully') { $o.scc = 'ok' }
         elseif ($msg -match '(?i)\bscc\b' -and $lvl -match 'err|warn|crit') { $o.scc = 'failed'; $o.sccText = $msg }
+        elseif ($msg -match 'did not initialize properly') { $o.failed = $true }
         elseif ($msg -match 'is shutting down') { $o.exitAt = $t }
         elseif ($msg -match 'has been shut down') { $o.clean = $true }
         if ($lvl -match '^(warn|warning|error|err|critical|crit)$') {
@@ -1128,6 +1129,12 @@ function Get-LaunchReport {
         if ($crash.oom -eq 'true') { $iss.Add([ordered]@{ level = 'bad'; title = 'The game ran out of memory'; detail = 'Close other programs, lower texture quality, or remove large texture mods.' }) }
     }
     elseif ($res.result -eq 'ended') { $iss.Add([ordered]@{ level = 'warn'; title = 'The game stopped without closing normally'; detail = 'No crash report was written. It may have been closed from Task Manager or crashed too hard to report.' }) }
+    # usually a game update RED4ext does not support yet: nothing native loads, so script mods that need it fail too
+    if ($last.failed) {
+        $br = Get-RollbackBranch
+        $iss.Add([ordered]@{ level = 'bad'; title = "RED4ext could not start on game version $($last.product)"; log = $r4log
+            detail = "So no native plugin loaded (Codeware, ArchiveXL, TweakXL and the others), and script mods that need them fail to compile. RED4ext $($last.version) needs an update for this game version: check for framework updates. To play with your mods until then, go back to the version you had: in Steam, Cyberpunk 2077 > Properties > Game Versions & Betas, pick $(if ($br) { $br } else { 'the _old entry of your previous version' }). cpmods puts your mods' copies back in the game files once Steam is done." })
+    }
     if ($last.scc -eq 'failed' -or ($rs -and $rs.thisLaunch -and $rs.status -eq 'failed')) {
         $bad = @($probs | Where-Object { $_.source -eq 'redscript' -and $_.level -eq 'error' -and $_.mod } | ForEach-Object mod | Sort-Object -Unique)
         $iss.Add([ordered]@{ level = 'bad'; title = 'Scripts did not compile'; detail = "When that happens the game runs without any script mods.$(if ($bad) { " Errors point to: $($bad -join ', '). Update or disable it." } else { ' See the script errors below.' })"; mods = $bad; log = 'r6\logs\redscript_rCURRENT.log' })
@@ -1159,7 +1166,7 @@ function Get-LaunchReport {
     $stg.Add([ordered]@{ key = 'start'; title = 'Game started'; status = 'ok'; detail = "Version $($last.product) at $($start.ToString('HH:mm, d MMM'))" })
     $pluginMods = @($s.mods | Where-Object { @($_.files) -like 'red4ext\plugins\*.dll' }).Count
     $plugErr = $plugFail.Count
-    $stg.Add([ordered]@{ key = 'red4ext'; title = 'RED4ext loaded native plugins'; status = $(if (-not $last.version) { 'skip' } elseif ($pending -contains 'RED4ext') { & $wst } elseif ($plugErr) { 'bad' } elseif (@($probs | Where-Object { $_.source -eq 'RED4ext' -and -not $_.known }).Count) { 'warn' } else { 'ok' }); detail = "$(if ($pending -contains 'RED4ext') { "$(& $wtx 'RED4ext' 'loading plugins'), " })$($last.plugins.Count) plugin$(if ($last.plugins.Count -ne 1) { 's' }) loaded$(if ($pluginMods) { " ($pluginMods installed with plugins)" })$(if ($plugErr) { ", $plugErr failed" })" })
+    $stg.Add([ordered]@{ key = 'red4ext'; title = 'RED4ext loaded native plugins'; status = $(if (-not $last.version) { 'skip' } elseif ($last.failed) { 'bad' } elseif ($pending -contains 'RED4ext') { & $wst } elseif ($plugErr) { 'bad' } elseif (@($probs | Where-Object { $_.source -eq 'RED4ext' -and -not $_.known }).Count) { 'warn' } else { 'ok' }); detail = "$(if ($pending -contains 'RED4ext') { "$(& $wtx 'RED4ext' 'loading plugins'), " })$($last.plugins.Count) plugin$(if ($last.plugins.Count -ne 1) { 's' }) loaded$(if ($pluginMods) { " ($pluginMods installed with plugins)" })$(if ($plugErr) { ", $plugErr failed" })" })
     $cetErr = @($probs | Where-Object { $_.source -eq 'Cyber Engine Tweaks' -and -not $_.known }).Count
     $stg.Add([ordered]@{ key = 'cet'; title = 'Cyber Engine Tweaks loaded Lua mods'; status = $(if (-not $cet -or -not $cet.ran) { 'skip' } elseif ($pending -contains 'Cyber Engine Tweaks') { & $wst } elseif ($cetErr) { 'warn' } else { 'ok' }); detail = $(if ($cet -and $cet.ran) { "$(if ($pending -contains 'Cyber Engine Tweaks') { "$(& $wtx 'CET' 'starting'), " })$(@($cet.loaded).Count) mods loaded$(if ($cetErr) { ", $cetErr error line$(if ($cetErr -ne 1) { 's' })" })" } else { 'Not seen in this launch' }) })
     $rsErr = @($probs | Where-Object { $_.source -eq 'redscript' -and $_.level -eq 'error' }).Count
