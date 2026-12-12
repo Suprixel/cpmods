@@ -939,6 +939,18 @@ try {
     $ri = @($rep.issues | Where-Object { $_.title -like 'RED4ext could not start*' })[0]
     Check ($ri -and $ri.level -eq 'bad' -and $ri.detail -match '2_5_old') "T56 launch report explains it and names the branch: $($ri.title)"
     Remove-Item -LiteralPath $r4f -Force
+
+    Write-Host '--- T57: a game that quits by itself while starting is no good launch; a CET built for another game version is named'
+    $t0 = Get-Date
+    $q = Get-SessionResult ([pscustomobject]@{ start = $t0; end = $t0.AddSeconds(3); exitAt = $t0.AddSeconds(3); clean = $true }) @() $null $true $false
+    $ok = Get-SessionResult ([pscustomobject]@{ start = $t0; end = $t0.AddMinutes(30); exitAt = $t0.AddMinutes(30); clean = $true }) @() $null $true $false
+    Check ($q.result -eq 'ended' -and $q.early -and $q.seconds -eq 3 -and $ok.result -eq 'clean' -and -not $ok.early) "T57 3 s exit: $($q.result), 30 min exit: $($ok.result)"
+    $cl = "$g\bin\x64\plugins\cyber_engine_tweaks\cyber_engine_tweaks.log"
+    $st = $t0.ToString('yyyy-MM-dd HH:mm:ss')
+    @("[$st] [info] CET version v9.9.0 [HEAD]", "[$st] [info] Game version 3.0.88.46235", "[$st] [error] Unsupported game version! Only 2.51 is supported.") | Set-Content $cl
+    $cs = Read-CetSession $t0.AddMinutes(-1) $t0.AddMinutes(5)
+    Check ($cs.unsupported -eq '2.51' -and $cs.version -eq 'v9.9.0') "T57 CET for another game version: $($cs.unsupported)"
+    Remove-Item -LiteralPath $cl -Force
     # the server test starts from a first look
     Remove-Item -LiteralPath (Join-Path (Get-CpPaths).state 'game.json') -Force
 

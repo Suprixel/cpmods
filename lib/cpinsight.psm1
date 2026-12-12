@@ -310,7 +310,11 @@ function Get-SessionResult($Ses, $Crashes, $NextStart, [bool]$IsLast, [bool]$Run
     $cr = @($Crashes | Where-Object { $_.time -ge $Ses.start.AddSeconds(-5) -and $_.time -le $limit } | Sort-Object time)[0]
     $res = if ($Ses.clean) { 'clean' } elseif ($cr) { 'crash' } elseif ($IsLast -and $Running) { 'running' } else { 'ended' }
     $endAt = switch ($res) { 'clean' { if ($Ses.exitAt) { $Ses.exitAt } else { $Ses.end } } 'crash' { $cr.time } 'running' { Get-Date } default { $Ses.end } }
-    [ordered]@{ result = $res; crash = $(if ($cr) { $cr.id } else { $null }); endAt = $endAt; seconds = [int]([Math]::Max(0, ($endAt - $Ses.start).TotalSeconds)) }
+    $secs = [int]([Math]::Max(0, ($endAt - $Ses.start).TotalSeconds))
+    # quit by itself while starting (the main menu takes longer): not a setup that works
+    $early = $res -eq 'clean' -and $secs -lt 60
+    if ($early) { $res = 'ended' }
+    [ordered]@{ result = $res; crash = $(if ($cr) { $cr.id } else { $null }); endAt = $endAt; seconds = $secs; early = $early }
 }
 
 # Cheap summary for the state poll: last launch start / result
@@ -737,12 +741,16 @@ function Read-CetSession([datetime]$Start, [datetime]$End) {
     $dir = Join-Path (Get-CpPaths).game 'bin\x64\plugins\cyber_engine_tweaks'
     $main = Join-Path $dir 'cyber_engine_tweaks.log'
     if (-not (Test-Path -LiteralPath $main)) { return $null }
-    $o = [ordered]@{ version = $null; ran = $false; done = $false; loaded = @(); errors = @() }
+    $o = [ordered]@{ version = $null; ran = $false; done = $false; loaded = @(); errors = @(); unsupported = $null }
     $lines = Read-SharedLines $main
     for ($i = $lines.Count - 1; $i -ge 0; $i--) {
         if ($lines[$i] -match 'CET version (v[\w.\-]+)') {
             $t = Get-LineTime $lines[$i]
-            if ($t -and $t -ge $Start.AddSeconds(-20) -and $t -le $End.AddMinutes(1)) { $o.version = $Matches[1]; $o.ran = $true }
+            if ($t -and $t -ge $Start.AddSeconds(-20) -and $t -le $End.AddMinutes(1)) {
+                $o.version = $Matches[1]; $o.ran = $true
+                # a CET release built for another game version stops right after its start lines
+                foreach ($l in $lines[($i + 1)..([Math]::Min($i + 15, $lines.Count - 1))]) { if ($l -match 'Unsupported game version! Only (.+?) is supported') { $o.unsupported = $Matches[1]; break } }
+            }
             break
         }
     }
@@ -1088,7 +1096,7 @@ function Get-LaunchReport {
         }
         switch ($m.name) {
             'RED4ext' { if ($last.version) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "RED4ext $($last.version) started and loaded $($last.plugins.Count) plugins" }) } }
-            'Cyber Engine Tweaks' { if ($cet -and $cet.ran) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "Cyber Engine Tweaks $($cet.version) started and loaded $(@($cet.loaded).Count) Lua mods" }) } }
+            'Cyber Engine Tweaks' { if ($cet -and $cet.ran -and -not $cet.unsupported) { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "Cyber Engine Tweaks $($cet.version) started and loaded $(@($cet.loaded).Count) Lua mods" }) } }
             'redscript' { if ($rs -and $rs.thisLaunch -and $rs.status -eq 'ok') { $verified = $true; $notes.Add([ordered]@{ level = 'ok'; text = "The script compiler ran: $(@($rs.files).Count) files compiled" }) } }
         }
         $xmls = @($files -like 'r6\input\*.xml')
@@ -1128,12 +1136,17 @@ function Get-LaunchReport {
         $iss.Add([ordered]@{ level = 'bad'; title = "The game crashed $($crash.when) after ${up}: $kt"; detail = "$(if (-not $crash.acr) { $crash.message })$who$again".Trim(); act = 'crash'; crash = $crash.id; mods = @($crash.suspects | Where-Object { $_.strong } | ForEach-Object { $_.mod }) })
         if ($crash.oom -eq 'true') { $iss.Add([ordered]@{ level = 'bad'; title = 'The game ran out of memory'; detail = 'Close other programs, lower texture quality, or remove large texture mods.' }) }
     }
+    elseif ($res.early) { $iss.Add([ordered]@{ level = 'warn'; title = "The game closed by itself $($res.seconds) s after starting"; detail = 'It quit while starting, before the main menu. The usual cause is a mod version made for another game version: check the RED4ext and Cyber Engine Tweaks lines and the mods updated last.' }) }
     elseif ($res.result -eq 'ended') { $iss.Add([ordered]@{ level = 'warn'; title = 'The game stopped without closing normally'; detail = 'No crash report was written. It may have been closed from Task Manager or crashed too hard to report.' }) }
     # usually a game update RED4ext does not support yet: nothing native loads, so script mods that need it fail too
     if ($last.failed) {
         $br = Get-RollbackBranch
         $iss.Add([ordered]@{ level = 'bad'; title = "RED4ext could not start on game version $($last.product)"; log = $r4log
             detail = "So no native plugin loaded (Codeware, ArchiveXL, TweakXL and the others), and script mods that need them fail to compile. RED4ext $($last.version) needs an update for this game version: check for framework updates. To play with your mods until then, go back to the version you had: in Steam, Cyberpunk 2077 > Properties > Game Versions & Betas, pick $(if ($br) { $br } else { 'the _old entry of your previous version' }). cpmods puts your mods' copies back in the game files once Steam is done." })
+    }
+    if ($cet -and $cet.unsupported) {
+        $iss.Add([ordered]@{ level = 'bad'; title = "Cyber Engine Tweaks $($cet.version) only runs on game version $($cet.unsupported)"; log = 'bin\x64\plugins\cyber_engine_tweaks\cyber_engine_tweaks.log'
+            detail = "This game is version $($last.product), so CET did not start and no Lua mod ran. Put back the CET version made for $($last.product): a restore point from before the update brings it back. Mod updates released for $($cet.unsupported) at the same time often need it too." })
     }
     if ($last.scc -eq 'failed' -or ($rs -and $rs.thisLaunch -and $rs.status -eq 'failed')) {
         $bad = @($probs | Where-Object { $_.source -eq 'redscript' -and $_.level -eq 'error' -and $_.mod } | ForEach-Object mod | Sort-Object -Unique)
@@ -1168,7 +1181,7 @@ function Get-LaunchReport {
     $plugErr = $plugFail.Count
     $stg.Add([ordered]@{ key = 'red4ext'; title = 'RED4ext loaded native plugins'; status = $(if (-not $last.version) { 'skip' } elseif ($last.failed) { 'bad' } elseif ($pending -contains 'RED4ext') { & $wst } elseif ($plugErr) { 'bad' } elseif (@($probs | Where-Object { $_.source -eq 'RED4ext' -and -not $_.known }).Count) { 'warn' } else { 'ok' }); detail = "$(if ($pending -contains 'RED4ext') { "$(& $wtx 'RED4ext' 'loading plugins'), " })$($last.plugins.Count) plugin$(if ($last.plugins.Count -ne 1) { 's' }) loaded$(if ($pluginMods) { " ($pluginMods installed with plugins)" })$(if ($plugErr) { ", $plugErr failed" })" })
     $cetErr = @($probs | Where-Object { $_.source -eq 'Cyber Engine Tweaks' -and -not $_.known }).Count
-    $stg.Add([ordered]@{ key = 'cet'; title = 'Cyber Engine Tweaks loaded Lua mods'; status = $(if (-not $cet -or -not $cet.ran) { 'skip' } elseif ($pending -contains 'Cyber Engine Tweaks') { & $wst } elseif ($cetErr) { 'warn' } else { 'ok' }); detail = $(if ($cet -and $cet.ran) { "$(if ($pending -contains 'Cyber Engine Tweaks') { "$(& $wtx 'CET' 'starting'), " })$(@($cet.loaded).Count) mods loaded$(if ($cetErr) { ", $cetErr error line$(if ($cetErr -ne 1) { 's' })" })" } else { 'Not seen in this launch' }) })
+    $stg.Add([ordered]@{ key = 'cet'; title = 'Cyber Engine Tweaks loaded Lua mods'; status = $(if (-not $cet -or -not $cet.ran) { 'skip' } elseif ($cet.unsupported) { 'bad' } elseif ($pending -contains 'Cyber Engine Tweaks') { & $wst } elseif ($cetErr) { 'warn' } else { 'ok' }); detail = $(if ($cet -and $cet.ran) { "$(if ($pending -contains 'Cyber Engine Tweaks') { "$(& $wtx 'CET' 'starting'), " })$(@($cet.loaded).Count) mods loaded$(if ($cetErr) { ", $cetErr error line$(if ($cetErr -ne 1) { 's' })" })" } else { 'Not seen in this launch' }) })
     $rsErr = @($probs | Where-Object { $_.source -eq 'redscript' -and $_.level -eq 'error' }).Count
     $stg.Add([ordered]@{ key = 'scripts'; title = 'redscript compiled script mods'; status = $(if ($pending -contains 'redscript') { & $wst } elseif (-not $rs -or -not $rs.thisLaunch) { 'skip' } elseif ($rs.status -eq 'failed' -or $last.scc -eq 'failed') { 'bad' } elseif (@($probs | Where-Object { $_.source -eq 'redscript' -and -not $_.known }).Count) { 'warn' } else { 'ok' }); detail = $(if ($rs -and $rs.thisLaunch) { "$(@($rs.files).Count) files$(if ($rs.status -eq 'ok') { ', compiled fine' } elseif ($rsErr) { ", $rsErr error$(if ($rsErr -ne 1) { 's' })" })$(if (@($rs.warnings).Count) { ", $(@($rs.warnings).Count) warning$(if (@($rs.warnings).Count -ne 1) { 's' })" })" } elseif ($pending -contains 'redscript') { & $wtx 'redscript' 'compiling' } else { 'No compile log from this launch' }) })
     $twBad = @($probs | Where-Object { $_.source -eq 'TweakXL' -and -not ($_.note -like 'Harmless*') -and -not $_.known })
@@ -1182,7 +1195,7 @@ function Get-LaunchReport {
         'crash' { "$($crash.when)$(if ($crash.stage) { " (stage: $($crash.stage))" }) after $($crash.uptime) s" }
         # a clock time: the report is not rebuilt while the game runs, so a duration would stand still
         'running' { "Running since $($start.ToString('HH:mm'))" }
-        default { 'The log stops without a shutdown and there is no crash report' }
+        default { if ($res.early) { "It quit by itself $($res.seconds) s after starting" } else { 'The log stops without a shutdown and there is no crash report' } }
     }
     $stg.Add([ordered]@{ key = 'end'; title = $endTitle; status = $(switch ($res.result) { 'clean' { 'ok' } 'crash' { 'bad' } 'running' { 'run' } default { 'warn' } }); detail = $endDetail })
     $rep.stages = @($stg)
