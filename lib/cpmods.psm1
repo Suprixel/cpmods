@@ -754,10 +754,12 @@ function Install-ModArchive {
             }
         }
         catch { $copyError = $_.Exception.Message }
+        # the later install time puts a mod on top of a shared file: milliseconds, as a restore installs several in one second
+        $at = [datetime]::Now.ToString('yyyy-MM-ddTHH:mm:ss.fff')
         $rec = [ordered]@{
             name = $Meta.name; version = $Meta.version; source = $Meta.source; modId = $Meta.modId; fileId = $Meta.fileId
             fileName = $Meta.fileName; sha256 = $Meta.sha256; archive = $Archive; sub = $Meta.sub
-            installed = (Get-Date).ToString('s'); files = $files; backups = $backups; dirs = $dirs
+            installed = $at; files = $files; backups = $backups; dirs = $dirs
         }
         if ($keep) { $rec.keepOthers = $keep }
         if ($merged.Count) { $rec.merged = $merged }

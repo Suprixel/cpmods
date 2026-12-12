@@ -951,6 +951,27 @@ try {
     $cs = Read-CetSession $t0.AddMinutes(-1) $t0.AddMinutes(5)
     Check ($cs.unsupported -eq '2.51' -and $cs.version -eq 'v9.9.0') "T57 CET for another game version: $($cs.unsupported)"
     Remove-Item -LiteralPath $cl -Force
+
+    Write-Host '--- T58: going back to a restore point keeps a combined file combined; the mod that was on top wins again'
+    # names sort like the real pair (Misc Settings Unlocker before No More Hard-coded Keybinds)
+    $tj = 'r6\config\t58\opt.json'; $nu = 'T58A Unlock'; $nk = 'T58B Keys'
+    $tjOf = { param($n) @((Get-Content -LiteralPath "$g\$tj" -Raw | ConvertFrom-Json -AsHashtable).options[0].options | Where-Object { $_.name -eq $n })[0] }
+    New-Item -ItemType Directory -Force (Split-Path "$g\$tj") | Out-Null
+    & $optJ 100 L, H | Set-Content "$g\$tj" -NoNewline
+    $v = { param($n, $ver) [ordered]@{ name = $n; version = $ver; source = 'manual' } }
+    Install-ModArchive (New-TestMod 'T58K1' @{ $tj = (& $optJ 120 L, H -hdr) }) (& $v $nk '1') | Out-Null
+    Install-ModArchive (New-TestMod 'T58U1' @{ $tj = (& $optJ 140 L, H, P) }) (& $v $nu '1') -OnConflict merge | Out-Null
+    $st = Get-State
+    Check ((& $tjOf 'Fov').max -eq 140 -and (Get-InstallTime ($st.mods | Where-Object name -EQ $nu)) -gt (Get-InstallTime ($st.mods | Where-Object name -EQ $nk))) 'T58 combined, the unlocker on top (its own install second)'
+    $p58 = Save-RestorePoint 'manual' 'T58'
+    Install-ModArchive (New-TestMod 'T58U2' @{ $tj = (& $optJ 150 L, H, P) }) (& $v $nu '2') -OnConflict merge | Out-Null
+    Install-ModArchive (New-TestMod 'T58K2' @{ $tj = (& $optJ 130 L, H -hdr) }) (& $v $nk '2') -OnConflict merge | Out-Null
+    Check ((& $tjOf 'Fov').max -eq 130) 'T58 both updated, the keys mod on top now'
+    [void](Invoke-RestorePoint $p58.id)
+    Check ((& $tjOf 'Fov').max -eq 140 -and (@((& $tjOf 'Crowd').values) -join ',') -eq 'L,H,P' -and (& $tjOf 'Hdr').on) "T58 back to the point: both mods' changes, Fov $((& $tjOf 'Fov').max)"
+    Remove-InstalledMod $nu; Remove-InstalledMod $nk
+    Check ((& $tjOf 'Fov').max -eq 100 -and -not (& $tjOf 'Hdr')) 'T58 both removed: the game file is back'
+    Remove-Item -LiteralPath (Split-Path "$g\$tj") -Recurse -Force
     # the server test starts from a first look
     Remove-Item -LiteralPath (Join-Path (Get-CpPaths).state 'game.json') -Force
 

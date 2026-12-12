@@ -125,8 +125,12 @@ function Invoke-RestorePoint([string]$Id, $Job) {
 # switches mods off and on and installs from the saved items, in that order; one failing mod does not stop the others
 function Invoke-SetupPlan($Plan, $Mods, $Job) {
     $then = @{}; foreach ($x in @($Mods)) { $then[$x.name] = $x }
+    # a file the saved setup had combined is combined again, whichever of its mods comes back; the mod that combined it
+    # (it was on top) is installed last so its values win again
+    $mergedAll = @($Mods | ForEach-Object { @($_.merged) } | Where-Object { $_ } | Select-Object -Unique)
+    $ins = @(@($plan.install) + @($plan.version | ForEach-Object { $_.name }) | Sort-Object -Stable { [bool]$then[$_].merged })
     $steps = @(@($plan.off | ForEach-Object { @{ op = 'off'; name = $_ } }) + @($plan.on | ForEach-Object { @{ op = 'on'; name = $_ } }) +
-        @($plan.install | ForEach-Object { @{ op = 'install'; name = $_ } }) + @($plan.version | ForEach-Object { @{ op = 'install'; name = $_.name } }))
+        @($ins | ForEach-Object { @{ op = 'install'; name = $_ } }))
     $fail = [Collections.Generic.List[string]]::new()
     $i = 0
     foreach ($st in $steps) {
@@ -135,7 +139,11 @@ function Invoke-SetupPlan($Plan, $Mods, $Job) {
             switch ($st.op) {
                 'off' { Disable-InstalledMod -Name $st.name }
                 'on' { Enable-InstalledMod -Name $st.name }
-                default { $t = $then[$st.name]; Install-ModArchive -Archive $t.archive -Meta (Copy-Meta $t) | Out-Null }
+                default {
+                    $t = $then[$st.name]; $m = Copy-Meta $t
+                    if ($mergedAll) { $m.merged = @(@($m.merged) + $mergedAll | Where-Object { $_ } | Select-Object -Unique) }
+                    Install-ModArchive -Archive $t.archive -Meta $m | Out-Null
+                }
             }
         }
         catch { $fail.Add("$($st.name): $($_.Exception.Message)") }
