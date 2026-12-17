@@ -15,6 +15,10 @@ foreach ($f in 'server.ps1', 'cpmods.ps1') { Copy-Item "$app\$f" $Sb }
 'VANILLA' | Set-Content "$g\r6\config\inputUserMappings.xml" -NoNewline
 'CETLOADER' | Set-Content "$g\bin\x64\version.dll"
 "[Scripts]`nEnableCompilation = `"true`"" | Set-Content "$g\engine\config\base\scripts.ini"
+# fake Steam and RTSS (CPMODS_STEAM, CPMODS_RTSS hooks): launch options and hook switches never touch the real ones
+New-Item -ItemType Directory -Force "$Sb\steam\userdata\12345\config", "$Sb\rtss\Profiles" | Out-Null
+"`"UserLocalConfigStore`"`n{`n`t`"Software`"`n`t{`n`t`t`"Valve`"`n`t`t{`n`t`t`t`"Steam`"`n`t`t`t{`n`t`t`t`t`"apps`"`n`t`t`t`t{`n`t`t`t`t`t`"1091500`"`n`t`t`t`t`t{`n`t`t`t`t`t`t`"LastPlayed`"`t`t`"1`"`n`t`t`t`t`t`t`"LaunchOptions`"`t`t`"--launcher-skip -foo`"`n`t`t`t`t`t}`n`t`t`t`t}`n`t`t`t}`n`t`t}`n`t}`n}`n" | Set-Content "$Sb\steam\userdata\12345\config\localconfig.vdf" -NoNewline
+"[Hooking]`r`nEnableHooking=1`r`nHookDXGI=1`r`n[OSD]`r`nEnableOSD=1`r`n" | Set-Content "$Sb\rtss\Profiles\Global" -NoNewline
 # fake saves, reached through the CPMODS_SAVES hook
 $sv = Join-Path $Sb 'savedgames\CD Projekt Red\Cyberpunk 2077'
 foreach ($i in 1..3) { New-Item -ItemType Directory -Force "$sv\ManualSave-$i" | Out-Null; "save$i" | Set-Content "$sv\ManualSave-$i\sav.dat" -NoNewline }

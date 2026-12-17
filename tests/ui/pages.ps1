@@ -17,7 +17,7 @@ Copy-Item "$Sb\downloads\ModR1.zip" "$Sb\downloads\old-unused.zip"; (Get-Item "$
 . "$sp\cdp.ps1"
 $script:devInfo = "$Sb\state\server-dev.json"
 Add-Type -Namespace U9 -Name W -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindow(string c, string t);'
-$env:CPMODS_CDP = '9339'; $env:CPMODS_SAVES = "$Sb\savedgames"; $env:CPMODS_CONFIG = "$Sb\gameconfig"; $env:CPMODS_NOLAUNCH = '1'
+$env:CPMODS_CDP = '9339'; $env:CPMODS_SAVES = "$Sb\savedgames"; $env:CPMODS_CONFIG = "$Sb\gameconfig"; $env:CPMODS_NOLAUNCH = '1'; $env:CPMODS_STEAM = "$Sb\steam"; $env:CPMODS_RTSS = "$Sb\rtss"
 $p = Start-Process (Get-Command pwsh).Source -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Sb\server.ps1`"", '-Dev', '-Open' -WindowStyle Hidden -PassThru
 $script:f = 0; $script:n = 0
 function Check([bool]$Ok, [string]$Msg) { if ($Ok) { $script:n++; Write-Host "ok   $Msg" } else { $script:f++; Write-Host "FAIL $Msg" -ForegroundColor Red } }
@@ -50,6 +50,7 @@ try {
     Shot 'ui-reports.jpg'
     [void](Click '#rep-body .callout.warn [data-act=issue-hide]')
     Check ([bool](WaitJs '!/Check ModR2/.test(document.getElementById("rep-body").innerText) && /1 hidden problem/.test(document.getElementById("rep-body").innerText)')) 'reports: Hide moves it out of the list'
+    [void](Click '[data-act=rep-tab][data-v=mods]')
     Check ([bool](WaitJs '/To check\s+0/.test(document.querySelector("#rep-body .seg").innerText)')) 'reports: a hidden problem no longer counts as one to check'
     Start-Sleep -Milliseconds 800
     Check (@((Prefs).hideIssues).Count -eq 1) 'reports: hidden list saved with the preferences'
@@ -67,9 +68,27 @@ try {
     # Game page: status, launch options, saves and backups, the game version against your mods, programs that hook the game, folders
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/game' })
     Check ([bool](WaitJs '!!document.querySelector(".gm-hero") && /Ready to play/.test(document.querySelector(".gm-hero").innerText)')) 'game: status card'
-    Check ([bool](Js '!!document.querySelector("#g-launch [data-setsel=launchMode]") && !!document.querySelector("#g-backups [data-setting=autoRestore]") && !!document.querySelector("#g-patch [data-setting=patchAuto]")')) 'game: patch, launch options, backups'
+    Check ([bool](Js '!!document.querySelector("#g-launch [data-act=launch-mode]") && !!document.querySelector("#g-backups [data-setting=autoRestore]") && !!document.querySelector("#g-patch [data-setting=patchAuto]")')) 'game: patch, launch options, backups'
     Check ([bool](WaitJs '/Mods checked against/.test(document.getElementById("g-patch").innerText) && !document.querySelector("#g-patch .spin")' 20000)) 'game: the patch card after the compatibility check'
     Check ((Js '[...document.querySelectorAll(".gm-grid > section")].map(x => x.id).join()') -eq 'g-launch,g-backups,g-patch,g-overlays' -and -not [bool](Js '!!document.querySelector("[data-act=folders-menu]")')) 'game: launch and backups first, no folder menu'
+    # launch: how it starts (two choices), launch options read from Steam's file (a fake one here), chosen in a panel and written back
+    [void](Click '#g-launch [data-act=launch-mode][data-v=direct]')
+    Check ([bool](WaitJs '/starts Cyberpunk2077.exe itself/.test(document.getElementById("g-launch").innerText)') -and (Api '/api/state').settings.launchMode -eq 'direct') 'launch: Directly is saved and explained'
+    [void](Click '#g-launch [data-act=launch-mode][data-v=steam]'); Start-Sleep -Milliseconds 800
+    Check ((Api '/api/state').settings.launchMode -eq 'steam') 'launch: back to Through Steam'
+    Check ([bool](WaitJs '/Skip the CD Projekt launcher/.test(document.getElementById("g-launch").innerText) && [...document.querySelectorAll("#g-launch .lo-chip.raw")].some(c => c.textContent === "-foo")' 10000)) 'launch: options from Steam by name, unknown ones as typed'
+    [void](Click '#g-launch [data-tool=launchopts]')
+    Check ([bool](WaitJs 'document.querySelectorAll("#pane [data-lo]").length === 7 && document.querySelector("#pane [data-lo=''--launcher-skip'']").checked && !document.querySelector("#pane [data-lo=''-skipStartScreen'']").checked && document.getElementById("lo-other").value === "-foo"' 10000)) 'launch panel: one switch per known option, set from Steam; the rest as typed'
+    Check ([bool](Js 'document.querySelector("#lo-foot [data-act=lo-save]").disabled')) 'launch panel: nothing to save before a change'
+    [void](Js '(() => { const e = document.querySelector("#pane [data-lo=''-skipStartScreen'']"); e.checked = true; e.dispatchEvent(new Event("change", { bubbles: true })); })()')
+    Check ([bool](WaitJs 'document.querySelector("#lo-foot code").textContent === "--launcher-skip -skipStartScreen -foo" && !document.querySelector("#lo-foot [data-act=lo-save]").disabled')) 'launch panel: shows what Steam gets'
+    [void](Click '#lo-foot [data-act=lo-save]')
+    for ($i = 0; $i -lt 60 -and [IO.File]::ReadAllText("$Sb\steam\userdata\12345\config\localconfig.vdf") -notmatch 'skipStartScreen'; $i++) { Start-Sleep -Milliseconds 250 }
+    WaitJobs
+    $vdf = [IO.File]::ReadAllText("$Sb\steam\userdata\12345\config\localconfig.vdf")
+    Check ($vdf -match '"LaunchOptions"\t\t"--launcher-skip -skipStartScreen -foo"' -and $vdf -match '"LastPlayed"') 'launch panel: saved in Steam''s file, the rest kept'
+    Check ([bool](WaitJs '/Skip the start screen/.test(document.getElementById("g-launch").innerText) && document.querySelector("#lo-foot [data-act=lo-save]").disabled' 10000)) 'launch panel: the card and the panel follow the saved options'
+    [void](Click '#pane [data-act=pane-close]'); [void](WaitJs 'document.getElementById("paneBox").hidden')
     # programs that hook the game: one closed line each (the sandbox has a stray version.dll), opened for what to try
     $ov = '#g-overlays details[data-grp="ov:dll-version.dll"]'
     Check ([bool](WaitJs "!document.querySelector('#g-overlays .spin') && !!document.querySelector('$ov') && !document.querySelector('$ov').open" 20000)) 'hooks: one closed line per program'
@@ -78,6 +97,13 @@ try {
     [void](Js "document.querySelector('$ov').dataset.old = '1'")
     [void](Click '#g-overlays [data-act=overlays-check]')
     Check ([bool](WaitJs "(() => { const d = document.querySelector('$ov'); return !!d && !d.dataset.old && d.open; })()" 20000)) 'hooks: Check again keeps the open one open'
+    # its switch: the file is renamed off and back; the row stays, marked off (the job starts after the click returns: wait for the file)
+    $waitFile = { param($p) for ($i = 0; $i -lt 60 -and -not (Test-Path $p); $i++) { Start-Sleep -Milliseconds 250 }; WaitJobs }
+    [void](Click "$ov [data-act=hook-switch]"); & $waitFile "$g\bin\x64\version.dll.cpmods-off"
+    Check ((Test-Path "$g\bin\x64\version.dll.cpmods-off") -and -not (Test-Path "$g\bin\x64\version.dll")) 'hooks: switched off, the file is renamed'
+    Check ([bool](WaitJs "(() => { const d = document.querySelector('$ov'); return !!d && d.classList.contains('off') && /switched off/.test(d.innerText) && d.querySelector('[data-act=hook-switch]').getAttribute('aria-checked') === 'false'; })()" 15000)) 'hooks: the row says it is off'
+    [void](Click "$ov [data-act=hook-switch]"); & $waitFile "$g\bin\x64\version.dll"
+    Check ((Test-Path "$g\bin\x64\version.dll") -and -not (Test-Path "$g\bin\x64\version.dll.cpmods-off") -and [bool](WaitJs "!!document.querySelector('$($ov):not(.off)')" 15000)) 'hooks: switched back on'
     # folders: their own card again, with what each holds
     Check ([bool](WaitJs '!document.querySelector("#g-folders .spin") && document.querySelectorAll("#g-folders .fd-row[data-act=open-loc]").length === 11' 20000)) 'folders: own card, 11 folders'
     $sv = Js "document.querySelector('#g-folders [data-loc=saves]').innerText"
@@ -148,9 +174,9 @@ try {
     [void](Click '#menu [data-act=game-at][data-k=launch]')
     Check ([bool](WaitJs 'location.hash.startsWith("#/game") && !!document.getElementById("g-launch")')) 'play menu: Launch settings opens the Game page'
 
-    # Settings: 7 sections, backgrounds (White, Custom), disk space and cleanup
+    # Settings: topics, backgrounds (White, Custom), disk space and cleanup
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/settings' })
-    Check ([bool](WaitJs 'document.querySelectorAll(".sx").length === 7 && !!document.querySelector(".sx-note [data-page=game]")')) 'settings: 7 sections and a pointer to the Game page'
+    Check ([bool](WaitJs 'document.querySelectorAll(".sx-nav-item").length === 8 && !!document.querySelector(".sx-note [data-page=game]")')) 'settings: 8 topics and a pointer to the Game page'
     [void](Click '[data-act="sx"][data-k="look"]'); [void](WaitJs 'document.querySelectorAll("[data-bg-opt]").length === 6')
     Check ((Js 'document.querySelectorAll("[data-bg-opt]").length') -eq 6) 'appearance: 6 backgrounds'
     [void](Js '(() => { const i = document.querySelector("input[name=bg][value=white]"); i.checked = true; i.dispatchEvent(new Event("change", { bubbles: true })); })()'); Start-Sleep -Milliseconds 900
@@ -185,8 +211,8 @@ try {
     Check ((Js 'getComputedStyle(document.body).backgroundColor') -eq 'rgb(9, 9, 9)') 'appearance: Black applies'
     [void](Js '(() => { const i = document.querySelector("input[name=bg][value=match]"); i.checked = true; i.dispatchEvent(new Event("change", { bubbles: true })); })()'); Start-Sleep -Milliseconds 800
     Check (-not (Js 'document.documentElement.getAttribute("data-bg")') -and -not (Prefs).bg) 'appearance: Matching goes back to the default look'
-    [void](Click '[data-act="sx"][data-k="perf"]')
-    Check ([bool](WaitJs '/in the game folder for/.test((document.getElementById("disk-now") || {}).innerText || "")' 15000)) 'disk space: shown in Performance'
+    [void](Click '[data-act="sx"][data-k="disk"]')
+    Check ([bool](WaitJs '/in the game folder for/.test((document.getElementById("disk-now") || {}).innerText || "")' 15000)) 'disk space: its own topic'
     Check ([bool](Js '/1 download/.test(document.querySelector(".du-clean").innerText)')) 'disk space: the old unused download is found'
     [void](Js 'document.getElementById("disk-now").scrollIntoView({ block: "center" })'); Start-Sleep -Milliseconds 300
     Shot 'ui-disk.jpg'
@@ -203,11 +229,11 @@ try {
         $e = @(Js $edges)
         Check ($e.Count -eq 4 -and $e[0] -gt 200 -and [Math]::Abs($e[0] - $e[1]) -le 2 -and [Math]::Abs($e[2]) -le 1 -and [Math]::Abs($e[3]) -le 1) "wide: $pg centered, header and content lined up ($($e -join ' '))"
     }
-    [void](Js 'location.hash = "#/settings"'); [void](WaitJs '!!document.querySelector(".sx-cols")')
-    $side = '(c => c.length === 2 && c[0].getBoundingClientRect().top === c[1].getBoundingClientRect().top && c[1].getBoundingClientRect().left > c[0].getBoundingClientRect().right)([...document.querySelectorAll(".sx-col")])'
-    Check ((Js $side) -eq $true) 'wide: Settings in two columns'
-    [void](Invoke-Cdp 'Emulation.setDeviceMetricsOverride' @{ width = 1100; height = 900; deviceScaleFactor = 1; mobile = $false }); Start-Sleep -Milliseconds 400
-    Check ((Js $side) -eq $false) 'narrow: Settings in one column'
+    [void](Js 'location.hash = "#/settings"'); [void](WaitJs '!!document.querySelector(".sx-nav")')
+    $side = '(() => { const n = document.querySelector(".sx-nav").getBoundingClientRect(), m = document.querySelector(".sx-main").getBoundingClientRect(); return Math.abs(n.top - m.top) < 2 && m.left > n.right; })()'
+    Check ((Js $side) -eq $true) 'wide: Settings topics beside the chosen one'
+    [void](Invoke-Cdp 'Emulation.setDeviceMetricsOverride' @{ width = 900; height = 900; deviceScaleFactor = 1; mobile = $false }); Start-Sleep -Milliseconds 400
+    Check ((Js $side) -eq $false) 'narrow: Settings topics in a row above'
     [void](Invoke-Cdp 'Emulation.setDeviceMetricsOverride' @{ width = 1500; height = 1000; deviceScaleFactor = 1; mobile = $false })
     Check (-not @(Get-CdpErrors).Count) "no page errors $(@(Get-CdpErrors) -join ' || ')"
 }

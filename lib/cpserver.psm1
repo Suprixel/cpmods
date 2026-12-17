@@ -130,6 +130,26 @@ else { $l = Sync-GameVersion; if (-not $l) { return 'No change' }; $r = @($l.fil
 $ok = @($r | Where-Object { -not $_.error }).Count; $bad = @($r | Where-Object { $_.error })
 "$(if ($r.Count) { "Put the mods' copies back in $ok game file$(if ($ok -ne 1) { 's' })" } else { 'No game file needed it' })$(if ($bad) { "; $($bad.Count) could not be: $($bad[0].error)" })"
 '@
+    # Steam closes for the change when it runs (it writes its settings when it quits), then opens again
+    steam       = @'
+param($Job, $P, $Shared)
+Set-SteamLaunchOptions "$($P.value)" $Job
+'Saved in Steam'
+'@
+    hooks       = @'
+param($Job, $P, $Shared)
+# game folder files under the install lock; RTSS waits on a Windows admin prompt, so outside it
+if ("$($P.id)" -eq 'rtss') { Set-HookSwitch 'rtss' ([bool]$P.on) } else { Use-Lock { Set-HookSwitch "$($P.id)" ([bool]$P.on) } }
+"$(if ($P.on) { 'Switched on' } else { 'Switched off' }): applies the next time the game starts"
+'@
+    prefer      = @'
+param($Job, $P, $Shared)
+Save-AutoSafety "Before using the copies of $($P.name)"
+Use-Lock { Set-PreferredCopy "$($P.name)" "$($P.over)" }
+# a choice made: the finding moves to Settled
+if ($P.key) { [void](Set-CompatIgnore "$($P.key)" $true) }
+"$($P.name): its copies are in use"
+'@
     # the new version swaps in once this server has quit, then opens again
     update      = @'
 param($Job, $P, $Shared)
@@ -458,7 +478,17 @@ function Invoke-GameLaunch([string]$Mode) {
         if ($fix.restarted) { Write-Note 'Steam had the game stuck as running with no game process; restarted Steam' }
         Start-Process explorer.exe -ArgumentList 'steam://rungameid/1091500'
     }
-    else { Start-Process explorer.exe -ArgumentList ('"{0}"' -f (Join-Path (Get-CpPaths).game 'bin\x64\Cyberpunk2077.exe')) }
+    else {
+        $exe = Join-Path (Get-CpPaths).game 'bin\x64\Cyberpunk2077.exe'
+        # Steam's launch options count here too; explorer passes no arguments, a shortcut carries them
+        $a = Get-SteamGameArgs "$((Get-SteamLaunchOptions).value)"
+        if ($a) {
+            $lnk = Join-Path (Get-CpPaths).state 'launch.lnk'
+            $l = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk); $l.TargetPath = $exe; $l.Arguments = $a; $l.WorkingDirectory = Split-Path $exe; $l.Save()
+            Start-Process explorer.exe -ArgumentList ('"{0}"' -f $lnk)
+        }
+        else { Start-Process explorer.exe -ArgumentList ('"{0}"' -f $exe) }
+    }
 }
 
 function Invoke-CpRequest {
@@ -593,11 +623,23 @@ function Invoke-CpRequest {
             }
             'POST /api/compat' {
                 if ("$($b.op)" -ne 'ignore') { throw "Unknown op $($b.op)" }
-                Send-Json $Ctx @{ ok = $true; ignored = @(Set-CompatIgnore "$($b.key)" ([bool]$b.on)) }
+                # one finding (key) or several at once (keys); $b['keys'] is the field, $b.keys would be the body's own field names
+                $l = $null; foreach ($k in $(if ($b['keys']) { @($b['keys']) } else { @($b['key']) })) { $l = Set-CompatIgnore "$k" ([bool]$b.on) }
+                Send-Json $Ctx @{ ok = $true; ignored = @($l) }
             }
             'GET /api/launch' { Send-Json $Ctx (Get-LaunchCached $Shared -Fresh:([bool]$q['fresh'])) }
             'GET /api/blame' { Send-Json $Ctx (Get-CrashBlameData) }
             'GET /api/overlays' { Send-Json $Ctx @{ items = @(Get-OverlayCheck) } }
+            'POST /api/hooks' {
+                $j = Start-CpJob $Shared 'hooks' "$(if ($b.on) { 'Switch on' } else { 'Switch off' }) $($b.name)" @{ id = "$($b.id)"; on = [bool]$b.on }
+                Send-Json $Ctx @{ ok = $true; job = $j.id }
+            }
+            'GET /api/steam' { Send-Json $Ctx ([ordered]@{ options = (Get-SteamLaunchOptions); running = (Test-SteamRunning); redmod = (Get-RedmodCount) }) }
+            'POST /api/steam' {
+                if ((Get-GameState).running) { throw 'Close the game first: Steam has to close for a moment' }
+                $j = Start-CpJob $Shared 'steam' 'Steam launch options' @{ value = "$($b.value)" }
+                Send-Json $Ctx @{ ok = $true; job = $j.id }
+            }
             'GET /api/folders' { Send-Json $Ctx (Get-FolderStats) }
             'POST /api/support' {
                 $r = New-SupportBundle "$($b.crash)" "$($b.intro)" @($b.compat | ForEach-Object { "$_" }) $(if ($b.kinds -is [Collections.IDictionary]) { $b.kinds } else { @{} })
@@ -743,6 +785,7 @@ function Invoke-CpRequest {
                     'remove' { $j = Start-CpJob $Shared 'remove' "Remove $($b.name)" @{ name = "$($b.name)"; purge = [bool]$b.purge }; Send-Json $Ctx @{ ok = $true; job = $j.id } }
                     'disable' { $j = Start-CpJob $Shared 'disable' "Disable $($b.name)" @{ name = "$($b.name)" }; Send-Json $Ctx @{ ok = $true; job = $j.id } }
                     'enable' { $j = Start-CpJob $Shared 'enable' "Enable $($b.name)" @{ name = "$($b.name)" }; Send-Json $Ctx @{ ok = $true; job = $j.id } }
+                    'prefer' { $j = Start-CpJob $Shared 'prefer' "Use the copies of $($b.name)" @{ name = "$($b.name)"; over = "$($b.over)"; key = "$($b.key)" }; Send-Json $Ctx @{ ok = $true; job = $j.id } }
                     'frameworks' { $j = Start-CpJob $Shared 'frameworks' 'Update frameworks' @{ names = @($b.names | ForEach-Object { "$_" }) }; Send-Json $Ctx @{ ok = $true; job = $j.id } }
                     'adopt' { $j = Start-CpJob $Shared 'adopt' "Adopt $(@($b.items).Count) existing mods" @{ items = @($b.items) }; Send-Json $Ctx @{ ok = $true; job = $j.id } }
                     'sync' { $j = Start-CpJob $Shared 'sync' 'Install frameworks and waiting mods' @{}; Send-Json $Ctx @{ ok = $true; job = $j.id } }

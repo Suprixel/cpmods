@@ -5,7 +5,7 @@ pwsh -NoProfile -File "$sp\sandbox.ps1" -Sb $Sb | Out-Null; if ($LASTEXITCODE) {
 . "$sp\cdp.ps1"
 $script:devInfo = "$Sb\state\server-dev.json"
 Add-Type -Namespace U15 -Name W -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindow(string c, string t);'
-$env:CPMODS_CDP = '9339'; $env:CPMODS_SAVES = "$Sb\savedgames"; $env:CPMODS_CONFIG = "$Sb\gameconfig"; $env:CPMODS_NOLAUNCH = '1'
+$env:CPMODS_CDP = '9339'; $env:CPMODS_SAVES = "$Sb\savedgames"; $env:CPMODS_CONFIG = "$Sb\gameconfig"; $env:CPMODS_NOLAUNCH = '1'; $env:CPMODS_STEAM = "$Sb\steam"; $env:CPMODS_RTSS = "$Sb\rtss"
 $p = Start-Process (Get-Command pwsh).Source -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Sb\server.ps1`"", '-Dev', '-Open' -WindowStyle Hidden -PassThru
 $script:f = 0; $script:n = 0
 function Check([bool]$Ok, [string]$Msg) { if ($Ok) { $script:n++; Write-Host "ok   $Msg" } else { $script:f++; Write-Host "FAIL $Msg" -ForegroundColor Red } }
@@ -100,6 +100,23 @@ try {
     [void](Click '#nav [data-page=reports]')
     Check (Yes '/Turn off ModA/.test(document.getElementById("page").innerText) && /Turn off ModE/.test(document.getElementById("page").innerText) && !/Turn off ModD/.test(document.getElementById("page").innerText)') 'reports: a turn-off for each mod involved that is on'
     Shot 'ui-compat-reports.jpg'
+    # the same file from two mods (ModF is off by now, so ModE): use the other copy (installed again from its download) or keep the one in use; then every low-risk finding at once
+    $stub2 = $stub.Replace('loadOrder: [], issues: [', "loadOrder: [], issues: [{ kind: 'files', risk: 'low', mods: ['ModA', 'ModE'], winner: 'ModE', title: 'ModA and ModE install the same file', why: ['Only settings files are shared.'], key: 'files|ModA|ModE|' }, ")
+    # a real reload: a hash-only navigate keeps the page and its cached findings
+    [void](Js 'window.__old = 1'); [void](Invoke-Cdp 'Page.reload'); [void](WaitJs '!window.__old && !!document.querySelector("#nav [data-page=compat]")')
+    [void](Js $stub2); [void](Click '#nav [data-page=compat]')
+    $fi = '[...document.querySelectorAll("#cp-body .issue")].find(x => /ModA and ModE install/.test(x.textContent))'
+    Check (Yes "!!$fi && /Use ModA.s copy/.test($fi.querySelector('.issue-acts').innerText) && /Keep ModE.s copy/.test($fi.querySelector('.issue-acts').innerText)") 'same file: use the other copy, or keep the one in use'
+    Check (Yes "!$fi.querySelector('.issue-kind').offsetParent") 'same file: the kind is not repeated inside its own group'
+    [void](Js "$fi.querySelector('[data-act=prefer]').click()")
+    Check (Yes '!document.getElementById("modal").hidden && /Use the copies of ModA/.test(document.getElementById("modal").innerText)') 'use a copy: asks first and says what happens'
+    [void](Click '#modal [data-m="1"]')
+    Check (Yes '[...document.querySelectorAll(".toast")].some(t => /ModA: its copies are in use/.test(t.innerText))' 30000) 'use a copy: ModA installed again from its download'
+    Check ((Get-Content "$Sb\state\compat-ignore.json" -Raw) -match 'files\|ModA\|ModE\|') 'use a copy: the finding is settled'
+    [void](WaitJs '!!document.querySelector("[data-act=compat-fine-low]")'); [void](Click '[data-act=compat-fine-low]')
+    Check (Yes '!document.getElementById("modal").hidden && /low-risk finding/.test(document.getElementById("modal").innerText)') 'low risk: asks first, with the count'
+    [void](Click '#modal [data-m="1"]')
+    Check ((Yes '[...document.querySelectorAll(".toast")].some(t => /as fine/.test(t.innerText))' 10000) -and @(Get-Content "$Sb\state\compat-ignore.json" -Raw | ConvertFrom-Json) -contains 'archive|ModA|ModE|') 'low risk: all of them marked as fine in one go'
     Check (-not @(Get-CdpErrors).Count) "no page errors $(@(Get-CdpErrors) -join ' || ')"
 }
 catch { $script:f++; Write-Host "FAIL (stopped) $($_.Exception.Message)" -ForegroundColor Red }

@@ -557,6 +557,17 @@ try {
     Copy-Item "$Sb\lib\*.psm1" "$ia\lib"; Copy-Item "$Sb\config.json" "$la\cpmods"
     $r = @(pwsh -NoProfile -Command "`$env:LOCALAPPDATA = '$la'; Import-Module '$ia\lib\cpmods.psm1' -DisableNameChecking; (Get-CpPaths).root; (Get-CpPaths).app; Test-CpCanUpdate")
     Check ($r[0] -eq "$la\cpmods" -and $r[1] -eq $ia -and $r[2] -eq 'True') "T37 an installed copy keeps its data in LOCALAPPDATA\cpmods and may update: $($r -join ' | ')"
+    # the update channel, GitHub answered from a file: a test copy gets the newest version, test or not; a release copy only releases
+    $rj = "$Sb\inst\releases.json"
+    $mk = { param($t, $pre) [ordered]@{ tag_name = "v$t"; prerelease = $pre; draft = $false; body = "notes $t"; html_url = "https://github.com/x/y/releases/tag/v$t"; published_at = '2026-12-17T10:00:00Z'; assets = @([ordered]@{ name = "cpmods-$t.zip"; browser_download_url = "https://github.com/x/y/releases/download/v$t/cpmods-$t.zip"; digest = "sha256:$('a' * 64)" }) } }
+    $chan = { param($ver, [object[]]$rels) ConvertTo-Json -InputObject @($rels) -Depth 5 | Set-Content $rj
+        pwsh -NoProfile -Command "`$env:LOCALAPPDATA = '$la'; Import-Module '$ia\lib\cpmods.psm1' -DisableNameChecking; & (Get-Module cpmods) { `$script:AppVersion = '$ver'; function script:Invoke-RestMethod([string]`$Uri, `$Headers, `$TimeoutSec) { `$l = @(Get-Content '$rj' -Raw | ConvertFrom-Json); if (`$Uri -like '*/latest') { @(`$l | Where-Object { -not `$_.prerelease })[0] } else { `$l } }; `$u = Get-CpUpdate; '{0}|{1}|{2}' -f `$u.latest, `$u.newer, ((`$u.history | ForEach-Object { `$_.v }) -join ',') }" | Select-Object -Last 1 }
+    $rs = @((& $mk '1.18.0-beta.2' $true), (& $mk '1.18.0-beta.1' $true), (& $mk '1.17.0' $false))
+    $c1 = & $chan '1.18.0-beta.1' $rs; $c2 = & $chan '1.17.0' $rs
+    $rs = @(& $mk '1.18.0' $false) + $rs
+    $c3 = & $chan '1.18.0-beta.2' $rs; $c4 = & $chan '1.17.0' $rs
+    Check ($c1 -eq '1.18.0-beta.2|True|1.18.0-beta.2' -and $c2 -eq '1.17.0|False|') "T37 a test copy is offered the next test version, a release copy is not ($c1 / $c2)"
+    Check ($c3 -eq '1.18.0|True|1.18.0' -and $c4 -eq '1.18.0|True|1.18.0') "T37 the release after the tests: offered to both, without test notes for the release copy ($c3 / $c4)"
     $to = "$Sb\swap\app"; $from = "$Sb\swap\new"; $lg = "$Sb\swap\log.txt"
     New-Item -ItemType Directory -Force "$to\lib", "$from\lib" | Out-Null
     'old' | Set-Content "$to\server.ps1"; 'gone in the new version' | Set-Content "$to\lib\old.psm1"; 'new' | Set-Content "$from\server.ps1"
@@ -571,7 +582,8 @@ try {
     Check ($e1 -like '*does not match its checksum*' -and $e2 -like '*incomplete (cpmods.exe is missing)*') "T37 a bad download or an incomplete release changes nothing: $e1 / $e2"
     New-Item -ItemType Directory -Force "$Sb\share" | Out-Null; Copy-Item (Join-Path (Split-Path $PSScriptRoot) 'share\launcher.cs'), (Join-Path (Split-Path $PSScriptRoot) 'share\cpmods.ico') "$Sb\share"
     New-CpLauncher "$Sb\swap\cpmods.exe"
-    Check ((Get-Item "$Sb\swap\cpmods.exe").VersionInfo.FileVersion -eq (Get-CpVersion)) 'T37 cpmods.exe compiles and carries the app version'
+    $vi = (Get-Item "$Sb\swap\cpmods.exe").VersionInfo
+    Check ($vi.ProductVersion -eq (Get-CpVersion) -and $vi.FileVersion -eq (Get-NumericVersion (Get-CpVersion))) "T37 cpmods.exe compiles and carries the app version ($($vi.ProductVersion), file $($vi.FileVersion))"
 
     Write-Host '--- T38: Nexus 429 (too many requests): retried while time allows, then a clear message; other errors pass through'
     $mk = { param($code) [Microsoft.PowerShell.Commands.HttpResponseException]::new("HTTP $code", [Net.Http.HttpResponseMessage]::new($code)) }
@@ -972,6 +984,103 @@ try {
     Remove-InstalledMod $nu; Remove-InstalledMod $nk
     Check ((& $tjOf 'Fov').max -eq 100 -and -not (& $tjOf 'Hdr')) 'T58 both removed: the game file is back'
     Remove-Item -LiteralPath (Split-Path "$g\$tj") -Recurse -Force
+
+    Write-Host '--- T59: Steam launch options: read and written in localconfig.vdf (the rest unchanged), added when missing, args after %command%'
+    $env:CPMODS_STEAM = "$Sb\steam"
+    $vdf = "$Sb\steam\userdata\777\config\localconfig.vdf"
+    New-Item -ItemType Directory -Force (Split-Path $vdf) | Out-Null
+    $v0 = (@"
+"UserLocalConfigStore"
+{
+`t"Software"
+`t{
+`t`t"Valve"
+`t`t{
+`t`t`t"Steam"
+`t`t`t{
+`t`t`t`t"apps"
+`t`t`t`t{
+`t`t`t`t`t"570"
+`t`t`t`t`t{
+`t`t`t`t`t`t"LaunchOptions"`t`t"-other"
+`t`t`t`t`t}
+`t`t`t`t`t"1091500"
+`t`t`t`t`t{
+`t`t`t`t`t`t"LastPlayed"`t`t"1700000000"
+`t`t`t`t`t`t"cloud"
+`t`t`t`t`t`t{
+`t`t`t`t`t`t`t"LaunchOptions"`t`t"nested"
+`t`t`t`t`t`t}
+`t`t`t`t`t}
+`t`t`t`t}
+`t`t`t}
+`t`t}
+`t}
+}
+"@ -replace "`r?`n", "`r`n") + "`r`n"
+    [IO.File]::WriteAllText($vdf, $v0)
+    $lo = Get-SteamLaunchOptions
+    Check ($lo -and -not $lo.found -and $lo.value -eq '') 'T59 no launch options yet (a nested key or another game''s does not count)'
+    $want = '-x "a b" C:\d\'
+    Set-SteamLaunchOptions $want
+    $v1 = [IO.File]::ReadAllText($vdf)
+    $line = "`t`t`t`t`t`t`"LaunchOptions`"`t`t`"-x \`"a b\`" C:\\d\\`"`r`n"
+    Check ((Get-SteamLaunchOptions).value -eq $want -and $v1.Replace($line, '') -eq $v0 -and $v1.IndexOf($line) -gt $v1.IndexOf('"LastPlayed"')) 'T59 added at the end of the game''s block with its indent, quotes and backslashes escaped, the rest unchanged'
+    Set-SteamLaunchOptions "--launcher-skip`r`n-modded`t "
+    $v2 = [IO.File]::ReadAllText($vdf)
+    Check ((Get-SteamLaunchOptions).value -eq '--launcher-skip -modded' -and $v2 -match '"-other"' -and $v2 -match '"nested"' -and ([regex]::Matches($v2, '"LaunchOptions"')).Count -eq 3) 'T59 replaced in place, line breaks folded; other games and nested keys untouched'
+    Check ([IO.File]::ReadAllText((Join-Path (Get-CpPaths).state 'localconfig.vdf.bak')) -eq $v1) 'T59 the file before the change is kept as a backup'
+    $e1 = try { Set-SteamLaunchOptions ('x' * 1025); '' } catch { $_.Exception.Message }
+    $e2 = try { [void](Set-VdfValue "`"UserLocalConfigStore`"`r`n{`r`n}`r`n" @('UserLocalConfigStore', 'Software', 'Valve', 'Steam', 'apps', '1091500') 'LaunchOptions' 'x'); '' } catch { $_.Exception.Message }
+    Check ($e1 -like '*too long*' -and $e2 -like '*start the game once from Steam*' -and [IO.File]::ReadAllText($vdf) -eq $v2) "T59 refused: too long, no game entry; the file is unchanged ($e1 / $e2)"
+    Check ((Get-SteamGameArgs 'gamemoderun %command% -skipStartScreen') -eq '-skipStartScreen' -and (Get-SteamGameArgs ' --launcher-skip -modded ') -eq '--launcher-skip -modded') 'T59 the game gets what follows %command%, or all of it'
+    Remove-Item Env:CPMODS_STEAM
+
+    Write-Host '--- T60: hook switches: RTSS detection off and back (values kept), a loader file renamed off and back, a mod''s file left to the mod'
+    $env:CPMODS_RTSS = "$Sb\rtss"
+    New-Item -ItemType Directory -Force "$Sb\rtss\Profiles" | Out-Null
+    $glob = "[OSD]`r`nEnableOSD=1`r`n[Hooking]`r`nEnableHooking=1`r`nHookDXGI=1`r`nHookDirect3D12=0`r`n"
+    [IO.File]::WriteAllText("$Sb\rtss\Profiles\Global", $glob)
+    $cp = "$Sb\rtss\Profiles\Cyberpunk2077.exe.cfg"
+    $ini = { param($k) Get-IniValue ([IO.File]::ReadAllText($cp)) 'Hooking' $k }
+    Check ((Get-RtssHooking) -eq $true) 'T60 RTSS hooks the game (global profile)'
+    Set-RtssHooking $false; Set-RtssHooking $false
+    Check ((Get-RtssHooking) -eq $false -and (@('EnableHooking', 'HookDXGI', 'HookDirect3D12', 'HookVulkan' | ForEach-Object { & $ini $_ }) -join '') -eq '0000' -and [IO.File]::ReadAllText($cp) -match '\[OSD\]\r\nEnableOSD=1\r\n' -and [IO.File]::ReadAllText("$Sb\rtss\Profiles\Global") -eq $glob) 'T60 off: a Cyberpunk profile with detection None, from the global one (left as it was)'
+    Set-RtssHooking $true
+    Check ((Get-RtssHooking) -eq $true -and (& $ini 'HookDXGI') -eq '1' -and (& $ini 'HookDirect3D12') -eq '0' -and -not (Get-HookState).Contains('rtss')) 'T60 on again: the values from before come back, even after switching off twice'
+    Set-Content "$g\bin\x64\dxgi.dll" 'a loader'
+    $hk = { param($id) @(Get-OverlayCheck | Where-Object { $_.id -eq $id })[0] }
+    Check ((& $hk 'dll-dxgi.dll').can -eq 'file' -and (& $hk 'dll-dxgi.dll').on) 'T60 a loader file nobody installed can be switched'
+    Set-HookSwitch 'dll-dxgi.dll' $false
+    Check (-not (Test-Path "$g\bin\x64\dxgi.dll") -and (Test-Path "$g\bin\x64\dxgi.dll.cpmods-off") -and (& $hk 'dll-dxgi.dll').on -eq $false) 'T60 off: renamed, still listed with its switch off'
+    Set-HookSwitch 'dll-dxgi.dll' $true
+    Check ((Get-Content "$g\bin\x64\dxgi.dll") -eq 'a loader' -and -not (Test-Path "$g\bin\x64\dxgi.dll.cpmods-off")) 'T60 on: the file is back'
+    Remove-Item "$g\bin\x64\dxgi.dll"
+    Install-ModArchive (New-TestMod 'T60Dll' @{ 'bin\x64\d3d12.dll' = 'x' }) (& $meta 'T60Dll') | Out-Null
+    $e3 = try { Set-HookSwitch 'dll-d3d12.dll' $false; '' } catch { $_.Exception.Message }
+    Check ((& $hk 'dll-d3d12.dll').can -eq 'mod' -and $e3 -like '*turn off the mod T60Dll*' -and (Test-Path "$g\bin\x64\d3d12.dll")) "T60 a mod's file is switched through the mod ($e3)"
+    Remove-InstalledMod 'T60Dll'
+    Remove-Item Env:CPMODS_RTSS
+
+    Write-Host '--- T61: versions with a test suffix; "use this mod''s copy" puts its copy on top'
+    Check ((Test-NewerVersion '1.18.0' '1.18.0-beta.1') -and -not (Test-NewerVersion '1.18.0-beta.1' '1.18.0') -and (Test-NewerVersion '1.18.0-beta.10' '1.18.0-beta.9') -and (Test-NewerVersion '1.18.0-beta.1' '1.17.0') -and -not (Test-NewerVersion '1.17.0' '1.18.0-beta.1') -and (Test-NewerVersion '1.18.0-rc.1' '1.18.0-beta.2') -and -not (Test-NewerVersion '1.18.0' '1.18.0') -and -not (Test-NewerVersion 'x' '1.0.0')) 'T61 version order: a release after its betas, beta.10 after beta.9'
+    Check ((Get-NumericVersion '1.18.0-beta.1') -eq '1.18.0' -and (Get-NumericVersion '1.17.0') -eq '1.17.0') 'T61 the number part of a version'
+    $pf = 'archive\pc\mod\t61.archive'; $cf = 'bin\x64\plugins\cyber_engine_tweaks\mods\T61A\config.json'
+    Install-ModArchive (New-TestMod 'T61A' @{ $pf = 'A'; $cf = '{"v":1}' }) (& $meta 'T61A') | Out-Null
+    Start-Sleep -Milliseconds 1100
+    Install-ModArchive (New-TestMod 'T61B' @{ $pf = 'B' }) (& $meta 'T61B') -OnConflict overwrite | Out-Null
+    Check ((& $cont $pf) -eq 'B') 'T61 the mod installed last has its copy in use'
+    Start-Sleep -Milliseconds 1100
+    # A saved its settings in its own file after the install
+    Set-Content -LiteralPath "$g\$cf" '{"v":2}' -NoNewline; (Get-Item -LiteralPath "$g\$cf").LastWriteTime = (Get-Date).AddMinutes(5)
+    Set-PreferredCopy 'T61A' 'T61B'
+    Check ((& $cont $pf) -eq 'A' -and @((& $mod 'T61B').files) -contains $pf -and (Get-InstallTime (& $mod 'T61A')) -gt (Get-InstallTime (& $mod 'T61B'))) 'T61 use A''s copy: A on top, B keeps its claim underneath'
+    Check ((& $cont $cf) -eq '{"v":2}') "T61 A's own settings file is kept as it was ($(& $cont $cf))"
+    Remove-InstalledMod 'T61A'
+    Check ((& $cont $pf) -eq 'B') 'T61 removing A hands the file back to B'
+    Remove-InstalledMod 'T61B'
+    $e4 = try { Set-PreferredCopy 'Nope' 'T61B'; '' } catch { $_.Exception.Message }
+    Check ($e4 -like '*not installed*') "T61 an unknown mod is refused ($e4)"
     # the server test starts from a first look
     Remove-Item -LiteralPath (Join-Path (Get-CpPaths).state 'game.json') -Force
 
@@ -1018,6 +1127,9 @@ try {
         Check ((& $call 'GET' "/api/savepic?n=..%5C..%5Cconfig&t=$($info.token)" @{}).code -ge 400) 'T52 save picture: a path is refused'
         $sv1 = (& $call 'GET' '/api/saves' $tok).text | ConvertFrom-Json
         Check (@($sv1.saves).Count -eq 3) "T52 /api/saves lists the saves ($(@($sv1.saves).Count))"
+        $ig1 = (& $call 'POST' '/api/compat' $tok '{"op":"ignore","key":"files|X|Y|","on":true}').text | ConvertFrom-Json
+        $ig2 = (& $call 'POST' '/api/compat' $tok '{"op":"ignore","keys":["k1","k2"],"on":true}').text | ConvertFrom-Json
+        Check (@($ig1.ignored) -contains 'files|X|Y|' -and @($ig1.ignored) -notcontains 'op' -and @($ig2.ignored) -contains 'k1' -and @($ig2.ignored) -contains 'k2') "T52 Mark as fine: one finding, or several at once ($(@($ig2.ignored) -join ', '))"
         $st0 = (& $call 'GET' '/api/state' $tok).text | ConvertFrom-Json
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $w1 = & $call 'GET' "/api/state?have=$($st0.sig)&wait=2" $tok

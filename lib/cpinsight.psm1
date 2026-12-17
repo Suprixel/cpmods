@@ -145,30 +145,105 @@ function Get-FolderStats {
     $out
 }
 
-# Steam keeps per-game launch options in userdata\<id>\config\localconfig.vdf (read-only here)
-function Get-SteamLaunchOptions {
-    try {
-        $sp = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction Stop).SteamPath
-        $cfgs = @(Get-ChildItem -LiteralPath (Join-Path $sp 'userdata') -Directory -ErrorAction Stop | ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'config\localconfig.vdf') -ErrorAction SilentlyContinue } | Where-Object { $_ } | Sort-Object LastWriteTime -Descending)
-        foreach ($c in $cfgs) {
-            $t = Read-SharedText $c.FullName
-            foreach ($m in [regex]::Matches($t, '"1091500"\s*\{')) {
-                $i = $m.Index + $m.Length; $depth = 1; $start = $i
-                while ($i -lt $t.Length -and $depth -gt 0) {
-                    $ch = $t[$i]
-                    if ($ch -eq '"') { $i++; while ($i -lt $t.Length -and $t[$i] -ne '"') { if ($t[$i] -eq '\') { $i++ }; $i++ } }
-                    elseif ($ch -eq '{') { $depth++ }
-                    elseif ($ch -eq '}') { $depth-- }
-                    $i++
-                }
-                $lo = [regex]::Match($t.Substring($start, $i - $start), '"LaunchOptions"\s*"((?:[^"\\]|\\.)*)"')
-                if ($lo.Success) { return [ordered]@{ found = $true; value = ($lo.Groups[1].Value -replace '\\"', '"' -replace '\\\\', '\') } }
+#region Steam launch options: userdata\<id>\config\localconfig.vdf, UserLocalConfigStore > Software > Valve > Steam > apps > 1091500
+$script:SteamAppPath = @('UserLocalConfigStore', 'Software', 'Valve', 'Steam', 'apps', '1091500')
+# the localconfig.vdf of the Steam user who plays: the one signed in now, else the one Steam wrote last
+function Get-SteamLocalConfig {
+    $ud = Join-Path (Get-SteamDir) 'userdata'
+    $au = if ($env:CPMODS_STEAM) { 0 } else { (Get-ItemProperty 'HKCU:\Software\Valve\Steam\ActiveProcess' -ErrorAction SilentlyContinue).ActiveUser }
+    if ($au) { $p = Join-Path $ud "$au\config\localconfig.vdf"; if ([IO.File]::Exists($p)) { return $p } }
+    $f = @(Get-ChildItem -LiteralPath $ud -Directory -ErrorAction Stop | ForEach-Object { Get-Item -LiteralPath (Join-Path $_.FullName 'config\localconfig.vdf') -ErrorAction SilentlyContinue } | Where-Object { $_ } | Sort-Object LastWriteTime -Descending)
+    if ($f.Count) { $f[0].FullName }
+}
+# where the block of a key path starts (after "{") and ends (its "}") in VDF text; keys match without case (Steam wrote "Apps" once)
+function Find-VdfBlock([string]$Text, [string[]]$Path) {
+    $stack = [Collections.Generic.List[string]]::new(); $last = $null; $open = -1; $depth = 0
+    foreach ($m in [regex]::Matches($Text, '"((?:[^"\\]|\\.)*)"|\{|\}')) {
+        $v = $m.Value
+        if ($v -eq '{') {
+            $stack.Add("$last"); $last = $null
+            if ($open -lt 0 -and $stack.Count -eq $Path.Count) {
+                $hit = $true; for ($k = 0; $k -lt $Path.Count; $k++) { if ($stack[$k] -ne $Path[$k]) { $hit = $false; break } }
+                if ($hit) { $open = $m.Index + 1; $depth = $stack.Count }
             }
         }
-        [ordered]@{ found = $false; value = '' }
+        elseif ($v -eq '}') {
+            if ($open -ge 0 -and $stack.Count -eq $depth) { return @{ start = $open; end = $m.Index } }
+            if ($stack.Count) { $stack.RemoveAt($stack.Count - 1) }; $last = $null
+        }
+        # a key, then its value (keys of the path have nothing escaped)
+        else { $last = if ($null -eq $last) { $m.Groups[1].Value } else { $null } }
+    }
+    $null
+}
+# a "Key" "value" pair right inside the block (not in a nested one): @{ index; length; value } of the quoted value, or $null
+function Find-VdfPair([string]$Text, $Block, [string]$Key) {
+    $re = [regex]'"((?:[^"\\]|\\.)*)"|\{|\}'
+    $depth = 0; $prevKey = $null
+    foreach ($m in $re.Matches($Text.Substring($Block.start, $Block.end - $Block.start))) {
+        if ($m.Value -eq '{') { $depth++; $prevKey = $null; continue }
+        if ($m.Value -eq '}') { $depth--; $prevKey = $null; continue }
+        if ($depth) { continue }
+        if ($null -eq $prevKey) { $prevKey = $m.Groups[1].Value; continue }
+        if ($prevKey -eq $Key) { return @{ index = $Block.start + $m.Groups[1].Index; length = $m.Groups[1].Length; value = ($m.Groups[1].Value -replace '\\(.)', '$1') } }
+        $prevKey = $null
+    }
+    $null
+}
+function Get-VdfValue([string]$Text, [string[]]$Path, [string]$Key) {
+    $b = Find-VdfBlock $Text $Path
+    if (-not $b) { return $null }
+    $p = Find-VdfPair $Text $b $Key
+    if ($p) { $p.value } else { $null }
+}
+# the text with Key set to Value in the block (added at its end, with its indent, when missing). Throws when the block is not there
+function Set-VdfValue([string]$Text, [string[]]$Path, [string]$Key, [string]$Value) {
+    $b = Find-VdfBlock $Text $Path
+    if (-not $b) { throw 'Steam has no settings for Cyberpunk 2077 yet: start the game once from Steam' }
+    $esc = $Value.Replace('\', '\\').Replace('"', '\"')
+    $p = Find-VdfPair $Text $b $Key
+    if ($p) { return $Text.Substring(0, $p.index) + $esc + $Text.Substring($p.index + $p.length) }
+    $ls = $Text.LastIndexOf("`n", [Math]::Max(0, $b.end - 1)) + 1
+    $ind = $Text.Substring($ls, $b.end - $ls)
+    if ($ind -match '\S') { $ind = '' }
+    $nl = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $Text.Substring(0, $ls) + "$ind`t`"$Key`"`t`t`"$esc`"$nl" + $Text.Substring($ls)
+}
+function Get-SteamLaunchOptions {
+    try {
+        $f = Get-SteamLocalConfig
+        if (-not $f) { return [ordered]@{ found = $false; value = '' } }
+        $v = Get-VdfValue (Read-SharedText $f) $script:SteamAppPath 'LaunchOptions'
+        [ordered]@{ found = $null -ne $v; value = "$v" }
     }
     catch { $null }
 }
+# REDmod mods (the game's mods folder, one folder with an info.json each): what -modded loads
+function Get-RedmodCount { @(Get-ChildItem -LiteralPath (Join-Path (Get-CpPaths).game 'mods') -Directory -ErrorAction SilentlyContinue | Where-Object { [IO.File]::Exists((Join-Path $_.FullName 'info.json')) }).Count }
+# Steam keeps its settings in memory and writes them when it closes: a running Steam closes first and opens again after
+function Set-SteamLaunchOptions([string]$Value, $Job) {
+    if ((Get-GameState).running) { throw 'Close the game first: Steam has to close for a moment' }
+    # control characters (line breaks, tabs, NUL) never reach Steam's file
+    $Value = ($Value -replace '[\x00-\x1f\x7f]+', ' ').Trim()
+    if ($Value.Length -gt 1024) { throw 'The launch options are too long' }
+    $f = Get-SteamLocalConfig
+    if (-not $f) { throw 'Steam settings not found: start Steam once and sign in' }
+    # checked before Steam closes, so a missing game entry closes nothing
+    [void](Set-VdfValue (Read-SharedText $f) $script:SteamAppPath 'LaunchOptions' $Value)
+    $write = {
+        $t = [IO.File]::ReadAllText($f)
+        $n = Set-VdfValue $t $script:SteamAppPath 'LaunchOptions' $Value
+        if ($n -ne $t) {
+            Copy-Item -LiteralPath $f -Destination (Join-Path (Get-CpPaths).state 'localconfig.vdf.bak') -Force
+            Write-TextAtomic $f $n
+        }
+    }
+    if (Test-SteamRunning) { if ($Job) { $Job.phase = 'Steam closes for a moment' }; Restart-Steam $write } else { & $write }
+    Write-Note "Steam launch options: $(if ($Value) { $Value } else { '(none)' })"
+}
+# what Steam passes to the game: the options, or what follows %command% in them (Steam runs what is before it)
+function Get-SteamGameArgs([string]$Value) { $i = $Value.IndexOf('%command%'); if ($i -ge 0) { $Value.Substring($i + 9).Trim() } else { $Value.Trim() } }
+#endregion
 #endregion
 
 #region install preview (archive contents: Get-ArchiveFileList in cpmods.psm1)
@@ -905,7 +980,7 @@ function Get-LaunchReport {
     $rep = [ordered]@{
         checked = (Get-Date).ToString('s'); game = $gameSt; none = (-not $sessions.Count); session = $null; history = @(); crashes = $crashes
         stages = @(); frameworks = [ordered]@{}; plugins = @(); scripts = $null; cet = $null; xl = $null; tweak = $null; input = $null
-        mods = @(); issues = @(); untested = @(); steam = (Get-SteamLaunchOptions); logs = @()
+        mods = @(); issues = @(); untested = @(); logs = @()
         acr = (Test-Path -LiteralPath (Join-Path $g 'bin\x64\plugins\AdvancedCrashReporter'))
     }
     $hist = for ($i = $sessions.Count - 1; $i -ge 0; $i--) {
@@ -1432,8 +1507,10 @@ function Test-ModCompat([hashtable]$Loaded, [hashtable]$NxCache) {
             $rel = & $relation $mods[0] $mods[1]
             if ($rel.same) { $risk = Step-Risk $risk -1; $why.Add("Same author ($($rel.same)): the overlap is probably on purpose.") }
         }
+        # the copy in use: the mod installed last
+        $win = @($mods | Sort-Object { Get-InstallTime $byName[$_] })[-1]
         $issues.Add([ordered]@{ kind = 'files'; level = 'warn'; mods = $mods; risk = $risk; why = @($why); title = "$($mods -join ' and ') install the same file$(if ($files.Count -gt 1) { 's' })"
-                detail = "$($files.Count) file(s), e.g. $($files[0]). The copy installed last is the one in use."; files = @($files | Select-Object -First 8) })
+                detail = "$($files.Count) file(s), e.g. $($files[0]). The copy installed last is the one in use."; files = @($files | Select-Object -First 8); winner = $win })
     }
 
     # 2. archives replacing the same game assets (load order: alphabetical, first one wins)
@@ -1826,9 +1903,94 @@ function Get-CrashBlameData {
 }
 #endregion
 
+# INI text: the body of [Section], a value in it, and the text with a value set (key or section added when missing)
+function Get-IniSection([string]$Text, [string]$Section) { [regex]::Match($Text, "(?ms)^\[$([regex]::Escape($Section))\][^\r\n]*(?:\r?\n|\z)(.*?)(?=^\[|\z)") }
+function Get-IniValue([string]$Text, [string]$Section, [string]$Key) {
+    $s = Get-IniSection $Text $Section
+    if (-not $s.Success) { return $null }
+    $m = [regex]::Match($s.Groups[1].Value, "(?m)^$([regex]::Escape($Key))=(.*?)(?=\r?$)")
+    if ($m.Success) { $m.Groups[1].Value } else { $null }
+}
+function Set-IniValue([string]$Text, [string]$Section, [string]$Key, [string]$Value) {
+    $nl = if (-not $Text -or $Text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $s = Get-IniSection $Text $Section
+    if (-not $s.Success) { return $Text + $(if ($Text -and -not $Text.EndsWith("`n")) { $nl }) + "[$Section]$nl$Key=$Value$nl" }
+    $b = $s.Groups[1]
+    $m = [regex]::Match($b.Value, "(?m)^$([regex]::Escape($Key))=(.*?)(?=\r?$)")
+    if ($m.Success) { $i = $b.Index + $m.Groups[1].Index; return $Text.Substring(0, $i) + $Value + $Text.Substring($i + $m.Groups[1].Length) }
+    $pre = $Text.Substring(0, $b.Index + $b.Length)
+    $pre + $(if (-not $pre.EndsWith("`n")) { $nl }) + "$Key=$Value$nl" + $Text.Substring($b.Index + $b.Length)
+}
+
+# switches cpmods flipped, so they can be put back: state\hooks.json
+function Get-HookState { $f = Join-Path (Get-CpPaths).state 'hooks.json'; $j = if ([IO.File]::Exists($f)) { try { Read-JsonFile $f } catch { $null } }; if ($j -is [Collections.IDictionary]) { $j } else { [ordered]@{} } }
+function Save-HookState($H) { Write-JsonFile (Join-Path (Get-CpPaths).state 'hooks.json') $H }
+
+# RTSS: a per-game profile in its Profiles folder (admin only); "Application detection level: None" is these keys at 0
+$script:RtssKeys = 'EnableHooking', 'HookDirect3D8', 'HookDirect3D9', 'HookDXGI', 'HookDirect3D12', 'HookOpenGL', 'HookVulkan'
+function Get-RtssDir {
+    if ($env:CPMODS_RTSS) { return $env:CPMODS_RTSS }
+    $p = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Unwinder\RTSS' -ErrorAction SilentlyContinue).InstallDir
+    if ($p -and [IO.Directory]::Exists((Join-Path $p 'Profiles'))) { $p }
+}
+# $true when RTSS hooks Cyberpunk (its own profile, else the global one), $null when RTSS is not installed
+function Get-RtssHooking {
+    $d = Get-RtssDir
+    if (-not $d) { return $null }
+    foreach ($f in 'Cyberpunk2077.exe.cfg', 'Global') {
+        $p = Join-Path $d "Profiles\$f"
+        if (-not [IO.File]::Exists($p)) { continue }
+        $v = Get-IniValue ([IO.File]::ReadAllText($p, [Text.Encoding]::Latin1)) 'Hooking' 'EnableHooking'
+        if ($null -ne $v) { return $v -ne '0' }
+    }
+    $true
+}
+# writes Cyberpunk's RTSS profile through a Windows admin prompt; RTSS reads it when the game starts
+function Set-RtssHooking([bool]$On) {
+    $d = Get-RtssDir
+    if (-not $d) { throw 'RivaTuner Statistics Server is not installed' }
+    $dst = Join-Path $d 'Profiles\Cyberpunk2077.exe.cfg'
+    $lat = [Text.Encoding]::Latin1
+    # no profile yet: RTSS makes new ones from its global profile too
+    $src = if ([IO.File]::Exists($dst)) { $dst } else { Join-Path $d 'Profiles\Global' }
+    $t = if ([IO.File]::Exists($src)) { [IO.File]::ReadAllText($src, $lat) } else { '' }
+    $hs = Get-HookState
+    if (-not $On) {
+        if ((Get-IniValue $t 'Hooking' 'EnableHooking') -ne '0') { $hs.rtss = [ordered]@{}; foreach ($k in $script:RtssKeys) { $hs.rtss[$k] = "$(Get-IniValue $t 'Hooking' $k)" } }
+        foreach ($k in $script:RtssKeys) { $t = Set-IniValue $t 'Hooking' $k '0' }
+    }
+    else {
+        $g = $(if ([IO.File]::Exists((Join-Path $d 'Profiles\Global'))) { [IO.File]::ReadAllText((Join-Path $d 'Profiles\Global'), $lat) } else { '' })
+        foreach ($k in $script:RtssKeys) {
+            $v = if ($hs.rtss -and "$($hs.rtss[$k])") { "$($hs.rtss[$k])" } elseif ("$(Get-IniValue $g 'Hooking' $k)") { Get-IniValue $g 'Hooking' $k } else { '1' }
+            $t = Set-IniValue $t 'Hooking' $k $v
+        }
+        $t = Set-IniValue $t 'Hooking' 'EnableHooking' '1'
+        $hs.Remove('rtss')
+    }
+    if ($env:CPMODS_RTSS) { [IO.File]::WriteAllText($dst, $t, $lat) }
+    else {
+        $tmp = Join-Path ([IO.Path]::GetTempPath()) "cpmods-rtss-$PID.cfg"
+        [IO.File]::WriteAllText($tmp, $t, $lat)
+        $q = { param($s) "'" + ($s -replace "'", "''") + "'" }
+        # copy, then ask a running RTSS to read its profiles again (its own function; ignored if missing)
+        $cmd = "`$ErrorActionPreference='Stop'; Copy-Item -LiteralPath $(& $q $tmp) -Destination $(& $q $dst) -Force; try { Add-Type -Namespace Cp -Name Rtss -MemberDefinition '[DllImport(@`"$((Join-Path $d 'RTSSHooks64.dll') -replace "'", "''")`")] public static extern void UpdateProfiles();'; [Cp.Rtss]::UpdateProfiles() } catch { }"
+        # the exit code is not checked: the profile is read back below, and the optional reload must not count as a failed copy
+        try { [void](Start-Process -FilePath (Get-PwshPath) -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))) -Verb RunAs -WindowStyle Hidden -Wait -PassThru) }
+        catch { throw "RTSS was not changed: $(if ($_.Exception.Message -match '(?i)cancel') { 'the Windows admin prompt was closed' } else { $_.Exception.Message })" }
+        finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    }
+    if ((Get-RtssHooking) -ne $On) { throw 'RTSS was not changed: its profile did not take the new value' }
+    Save-HookState $hs
+}
+
+# Game Bar background recording (Settings, Gaming, Captures, "Record what happened")
+$script:GameDvrKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR'
+function Get-GameBarRecording { try { (Get-ItemProperty -LiteralPath $script:GameDvrKey -ErrorAction Stop).HistoricalCaptureEnabled } catch { $null } }
+
 #region overlays and injectors: programs that hook the game, a common cause of crashes at launch and GPU crashes
 $script:OverlayProcs = @(
-    @('rtss', 'RivaTuner Statistics Server', 'warn', 'Draws its on-screen display by hooking the game. A known cause of crashes at launch and with frame generation (and of a black cpmods window).', 'If the game crashes at launch, close it, or add Cyberpunk2077.exe in RTSS with Application detection level None.'),
+    @('rtss', 'RivaTuner Statistics Server', 'warn', 'Draws its on-screen display by hooking the game. A known cause of crashes at launch and with frame generation (and of a black cpmods window).', 'If the game crashes at launch, switch it off here: cpmods sets Application detection level None for Cyberpunk2077.exe in RTSS.'),
     @('msiafterburner', 'MSI Afterburner', 'info', 'Applies your graphics card overclock, undervolt and fan curve.', 'GPU crashes ("device removed") are often an unstable overclock or undervolt: play once at stock settings to rule it out.'),
     @('discord', 'Discord', 'info', 'Its in-game overlay hooks the game when it is turned on.', 'If the game crashes at launch or stutters, turn the overlay off (Discord settings, Game Overlay).'),
     @('nvidia overlay', 'NVIDIA overlay', 'info', 'The NVIDIA App overlay (Alt+Z) and instant replay hook the game.', 'Usually fine. Turn instant replay off if you see stutter.'),
@@ -1837,38 +1999,66 @@ $script:OverlayProcs = @(
     @('obs64', 'OBS Studio', 'info', 'Its Game Capture hooks the game (Display Capture does not).', 'Usually fine. Use Display Capture to rule it out.'),
     @('losslessscaling', 'Lossless Scaling', 'info', 'Adds its own scaling and frame generation on top of the game.', 'Do not combine it with the game''s frame generation; close it to rule it out.')
 )
+# on: hooks the game now; can: how cpmods switches it (rtss, gamebar, file = renamed to .cpmods-off, mod = the mod that installed it), none when empty
 function Get-OverlayCheck {
     $out = [Collections.Generic.List[object]]::new()
-    $add = { param($id, $name, $where, $level, $what, $fix, $file, $mod) if (-not @($out | Where-Object { $_.id -eq $id }).Count) { $out.Add([ordered]@{ id = $id; name = $name; where = $where; level = $level; what = $what; fix = $fix; file = $file; mod = $mod }) } }
+    $add = { param($id, $name, $where, $level, $what, $fix, $file, $mod, $on = $true, $can = $null) if (-not @($out | Where-Object { $_.id -eq $id }).Count) { $out.Add([ordered]@{ id = $id; name = $name; where = $where; level = $level; what = $what; fix = $fix; file = $file; mod = $mod; on = $on; can = $can }) } }
     $run = @{}
     foreach ($p in [Diagnostics.Process]::GetProcesses()) { $run[$p.ProcessName.ToLower()] = $true; $p.Dispose() }
-    foreach ($x in $script:OverlayProcs) { if ($run[$x[0]]) { & $add $x[0] $x[1] 'running' $x[2] $x[3] $x[4] $null $null } }
-    $gb = try { (Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' -ErrorAction Stop).HistoricalCaptureEnabled } catch { $null }
-    if ($gb -eq 1) { & $add 'gamebar' 'Xbox Game Bar background recording' 'windows' 'info' 'Windows keeps recording the last minutes of play, which costs some performance.' 'Windows settings, Gaming, Captures: turn off "Record what happened".' $null $null }
+    foreach ($x in $script:OverlayProcs) {
+        if (-not $run[$x[0]]) { continue }
+        $rh = if ($x[0] -eq 'rtss') { Get-RtssHooking }
+        & $add $x[0] $x[1] 'running' $x[2] $x[3] $x[4] $null $null ($rh -ne $false) $(if ($null -ne $rh) { 'rtss' })
+    }
+    $gb = Get-GameBarRecording
+    if ($gb -eq 1 -or ($gb -eq 0 -and (Get-HookState).gamebar)) { & $add 'gamebar' 'Xbox Game Bar background recording' 'windows' 'info' 'Windows keeps recording the last minutes of play, which costs some performance.' 'Switch it off here, or in Windows settings, Gaming, Captures, "Record what happened".' $null $null ($gb -eq 1) 'gamebar' }
     # files the game loads at start in place of Windows ones: ReShade, Special K, upscaler and frame generation swaps
     $bin = Join-Path (Get-CpPaths).game 'bin\x64'
     $own = (Get-OwnerMaps (Get-State)).file
     $fwn = @{}; foreach ($x in @(Get-Frameworks)) { $fwn["$($x.name)"] = $true }
     foreach ($leaf in 'dxgi.dll', 'd3d11.dll', 'd3d12.dll', 'dinput8.dll', 'dsound.dll', 'version.dll', 'winmm.dll', 'winhttp.dll', 'wininet.dll', 'xinput1_3.dll', 'xinput1_4.dll', 'nvngx.dll', 'OptiScaler.dll', 'dlss-enabler.dll', 'dlssg_to_fsr3_amd_is_better.dll', 'SpecialK64.dll', 'ReShade64.dll') {
-        $p = Join-Path $bin $leaf
-        if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { continue }
+        # a file cpmods switched off keeps its place in the list, with its switch off
+        $on = $true; $p = Join-Path $bin $leaf
+        if (-not [IO.File]::Exists($p)) { $on = $false; $p = "$p.cpmods-off"; if (-not [IO.File]::Exists($p)) { continue } }
         $vi = (Get-Item -LiteralPath $p).VersionInfo
         $tag = "$($vi.ProductName) $($vi.FileDescription)"
         $rel = "bin\x64\$leaf"
         $mod = if ($own.ContainsKey($rel)) { $own[$rel] } else { $null }
         # the loaders of RED4ext (winmm.dll) and Cyber Engine Tweaks (version.dll, an ASI loader) belong there
         if (($mod -and $fwn[$mod]) -or ($leaf -eq 'winmm.dll' -and $tag -match 'RED4ext') -or ($leaf -eq 'version.dll' -and $tag -match '(?i)ASI Loader')) { continue }
+        $can = if ($mod) { 'mod' } else { 'file' }
         if ($tag -match 'ReShade') {
             $addons = @(Get-ChildItem -LiteralPath $bin -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.addon64', '.addon' } | ForEach-Object { $_.BaseName })
-            & $add 'reshade' 'ReShade' 'game' 'warn' "Injects post-processing into the game's rendering ($leaf$(if ($addons.Count) { ", add-ons: $($addons -join ', ')" }))." 'With path tracing or frame generation it is a known source of crashes and glitches. To test without it, rename the file (for example to dxgi.dll.off).' $rel $mod
+            & $add 'reshade' 'ReShade' 'game' 'warn' "Injects post-processing into the game's rendering ($leaf$(if ($addons.Count) { ", add-ons: $($addons -join ', ')" }))." 'With path tracing or frame generation it is a known source of crashes and glitches. Switch it off to test without it.' $rel $mod $on $can
         }
-        elseif ($tag -match 'Special K') { & $add 'specialk' 'Special K' 'game' 'warn' "Injects into the game's rendering for HDR and frame pacing ($leaf)." 'Test once without it if the game crashes.' $rel $mod }
-        elseif ($tag -match '(?i)OptiScaler' -or $leaf -eq 'OptiScaler.dll') { & $add 'optiscaler' 'OptiScaler' 'game' 'warn' "Replaces the game's upscaler ($leaf)." 'A common source of crashes after a game or driver update: test without it.' $rel $mod }
-        elseif ($tag -match '(?i)DLSS Enabler' -or $leaf -eq 'dlss-enabler.dll') { & $add 'dlssenabler' 'DLSS Enabler' 'game' 'warn' "Swaps the game's frame generation ($leaf)." 'A common source of crashes after a game or driver update: test without it.' $rel $mod }
-        elseif ($leaf -eq 'dlssg_to_fsr3_amd_is_better.dll') { & $add 'fgswap' 'Frame generation swap' 'game' 'warn' "Replaces DLSS frame generation ($leaf$(if ($vi.ProductName) { ": $($vi.ProductName)" }))." 'If crashes started after a game or driver update, test without it.' $rel $mod }
-        else { & $add "dll-$leaf" $(if ($vi.ProductName) { "$($vi.ProductName)" } else { $leaf }) 'game' 'warn' "$leaf is loaded by the game at start in place of the Windows file$(if ($vi.FileDescription) { " ($($vi.FileDescription))" })." 'If you do not know what it is, move it out of bin\x64 to test.' $rel $mod }
+        elseif ($tag -match 'Special K') { & $add 'specialk' 'Special K' 'game' 'warn' "Injects into the game's rendering for HDR and frame pacing ($leaf)." 'Switch it off once if the game crashes.' $rel $mod $on $can }
+        elseif ($tag -match '(?i)OptiScaler' -or $leaf -eq 'OptiScaler.dll') { & $add 'optiscaler' 'OptiScaler' 'game' 'warn' "Replaces the game's upscaler ($leaf)." 'A common source of crashes after a game or driver update: switch it off to test.' $rel $mod $on $can }
+        elseif ($tag -match '(?i)DLSS Enabler' -or $leaf -eq 'dlss-enabler.dll') { & $add 'dlssenabler' 'DLSS Enabler' 'game' 'warn' "Swaps the game's frame generation ($leaf)." 'A common source of crashes after a game or driver update: switch it off to test.' $rel $mod $on $can }
+        elseif ($leaf -eq 'dlssg_to_fsr3_amd_is_better.dll') { & $add 'fgswap' 'Frame generation swap' 'game' 'warn' "Replaces DLSS frame generation ($leaf$(if ($vi.ProductName) { ": $($vi.ProductName)" }))." 'If crashes started after a game or driver update, switch it off to test.' $rel $mod $on $can }
+        else { & $add "dll-$leaf" $(if ($vi.ProductName) { "$($vi.ProductName)" } else { $leaf }) 'game' 'warn' "$leaf is loaded by the game at start in place of the Windows file$(if ($vi.FileDescription) { " ($($vi.FileDescription))" })." 'If you do not know what it is, switch it off to test.' $rel $mod $on $can }
     }
     $out
+}
+# one switch of the list above; a mod's file goes through the mod (the Library switch), not here
+function Set-HookSwitch([string]$Id, [bool]$On) {
+    $x = @(Get-OverlayCheck | Where-Object { $_.id -eq $Id })[0]
+    if (-not $x) { throw 'That program is not in the list any more: check again' }
+    if ([bool]$x.on -eq $On) { return }
+    switch ($x.can) {
+        'rtss' { Set-RtssHooking $On }
+        'gamebar' {
+            Set-ItemProperty -LiteralPath $script:GameDvrKey -Name HistoricalCaptureEnabled -Value ([int]$On) -Type DWord
+            $hs = Get-HookState; if ($On) { $hs.Remove('gamebar') } else { $hs.gamebar = $true }; Save-HookState $hs
+        }
+        'file' {
+            if ((Get-GameState).running) { throw 'Close the game first: it has the file open' }
+            $p = Join-Path (Get-CpPaths).game $x.file
+            if (-not $On -and [IO.File]::Exists("$p.cpmods-off")) { throw "An older switched-off copy is in the way: delete or rename $($x.file).cpmods-off in the game folder first" }
+            if ($On) { Move-Item -LiteralPath "$p.cpmods-off" -Destination $p } else { Move-Item -LiteralPath $p -Destination "$p.cpmods-off" }
+        }
+        default { throw "cpmods cannot switch $($x.name)$(if ($x.can -eq 'mod') { ": turn off the mod $($x.mod) instead" })" }
+    }
+    Write-Note "$($x.name) $(if ($On) { 'switched on' } else { 'switched off' }) for the game"
 }
 #endregion
 
@@ -1928,7 +2118,7 @@ function New-SupportBundle([string]$CrashId, [string]$Intro, [string[]]$Compat, 
     & $w '## Programs that hook the game'
     & $w
     $ov = @(try { Get-OverlayCheck } catch { })
-    if ($ov.Count) { foreach ($o in $ov) { & $w "- $($o.name)$(if ($o.where -eq 'running') { ' (running when this report was made)' } elseif ($o.file) { " ($($o.file)$(if ($o.mod) { ", from the mod $($o.mod)" }))" }): $($o.what)" } }
+    if ($ov.Count) { foreach ($o in $ov) { & $w "- $($o.name)$(if ($o.where -eq 'running') { ' (running when this report was made)' } elseif ($o.file) { " ($($o.file)$(if ($o.mod) { ", from the mod $($o.mod)" }))" })$(if ($o.on -eq $false) { ', switched off for the game' }): $($o.what)" } }
     else { & $w 'None found: no overlay running when this report was made, no injector in bin\x64.' }
     & $w
     & $w '## This crash (raw data from the crash report)'

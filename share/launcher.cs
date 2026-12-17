@@ -1,5 +1,6 @@
 // cpmods.exe: starts the app (server.ps1 next to it) hidden with PowerShell 7. Built by New-CpLauncher (cpmods.psm1)
-// with the .NET Framework compiler; CPMODS_VERSION is replaced with the app version at build time.
+// with the .NET Framework compiler; CPMODS_VERSION is replaced with the app version at build time (product version, may end
+// in -beta.N), CPMODS_NUMVER with its numbers only (assembly and file versions take numbers only).
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -8,8 +9,9 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Cyberpunk Mods")]
 [assembly: AssemblyProduct("cpmods")]
-[assembly: AssemblyVersion("CPMODS_VERSION")]
-[assembly: AssemblyFileVersion("CPMODS_VERSION")]
+[assembly: AssemblyVersion("CPMODS_NUMVER")]
+[assembly: AssemblyFileVersion("CPMODS_NUMVER")]
+[assembly: AssemblyInformationalVersion("CPMODS_VERSION")]
 
 static class Launcher
 {

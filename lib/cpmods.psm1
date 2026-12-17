@@ -1,7 +1,7 @@
 # cpmods core: game state, tracked install/remove, frameworks, Nexus API
 $ErrorActionPreference = 'Stop'
 
-$script:AppVersion = '1.17.0'
+$script:AppVersion = '1.18.0-beta.1'
 # App: the program files. Root: the data (config, state, downloads, backups). They share a folder in a git or older copy
 # (config.json beside the program); an installed copy keeps data in %LOCALAPPDATA%\cpmods, so an update can swap the app folder whole
 $script:App = Split-Path -Parent $PSScriptRoot
@@ -891,6 +891,28 @@ function Enable-InstalledMod([string]$Name, [switch]$Ask) {
     }
     $r = Install-ModArchive -Archive $d.archive -Meta (Copy-Meta $d) -Ask:$Ask
     if ($r.conflict) { $r }
+}
+
+# the copies of $Name in use for the files it shares with $Over: installed again from its download, it is on top of every file it shares
+function Set-PreferredCopy([string]$Name, [string]$Over) {
+    $s = Get-State
+    $m = $s.mods | Where-Object { $_.name -eq $Name } | Select-Object -First 1
+    if (-not $m) { throw "$Name is not installed" }
+    if (-not $m.archive -or -not (Test-Path -LiteralPath $m.archive)) { throw "The download of $Name is not there any more: download it again to use its copy" }
+    $meta = Copy-Meta $m
+    # its combined copies of the shared files become its own plain copies
+    $o = $s.mods | Where-Object { $_.name -eq $Over } | Select-Object -First 1
+    if ($o -and $meta.merged) { $meta.merged = @(@($meta.merged) | Where-Object { @($o.files) -notcontains $_ }) }
+    # its own files it rewrote after its install (its settings) stay as they are; shared and game files come from the download
+    $shared = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($x in $s.mods) { if ($x.name -ne $Name) { foreach ($f in @($x.files)) { [void]$shared.Add("$f") } } }
+    $keep = @{}
+    foreach ($rel in @($m.files)) {
+        $p = Join-Path $script:Game $rel
+        if (-not $shared.Contains("$rel") -and @($m.backups) -notcontains $rel -and (Test-ChangedSinceInstall $m $p)) { $keep[$rel] = [IO.File]::ReadAllBytes($p) }
+    }
+    [void](Install-ModArchive -Archive $m.archive -Meta $meta)
+    foreach ($rel in $keep.Keys) { [IO.File]::WriteAllBytes((Join-Path $script:Game $rel), $keep[$rel]) }
 }
 
 function Copy-Meta($Src) {
@@ -1972,14 +1994,30 @@ function Repair-SteamRunningFlag {
     if (Get-Process -Name Cyberpunk2077, REDEngineErrorReporter, REDprelauncher -ErrorAction SilentlyContinue) { return [ordered]@{ restarted = $false; blockers = @() } }
     $block = @(Get-SteamGameBlockers | ForEach-Object { "$($_.ProcessName) (pid $($_.Id))" })
     if ($block) { return [ordered]@{ restarted = $false; blockers = $block } }
-    $steam = Join-Path (Get-ItemProperty 'HKCU:\Software\Valve\Steam').SteamPath 'steam.exe'
-    & $steam -shutdown
-    for ($i = 0; $i -lt 60 -and (Get-Process steam -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
-    if (Get-Process steam -ErrorAction SilentlyContinue) { Stop-Process -Name steam -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }
-    Start-Process explorer.exe -ArgumentList 'steam://open/main'
-    for ($i = 0; $i -lt 60 -and -not (Get-Process steam -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+    Restart-Steam -Start
     Start-Sleep -Seconds 6
     [ordered]@{ restarted = $true; blockers = @() }
+}
+
+# the Steam folder; test hook CPMODS_STEAM: a fake folder, and Steam then counts as closed
+function Get-SteamDir { if ($env:CPMODS_STEAM) { $env:CPMODS_STEAM } else { (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction Stop).SteamPath } }
+function Test-SteamRunning { if ($env:CPMODS_STEAM) { $false } else { [bool](Get-Process steam -ErrorAction SilentlyContinue) } }
+# Steam closes (asked first, forced after 30 s), $While runs while it is closed, then Steam opens again if it was open (-Start: always)
+function Restart-Steam([scriptblock]$While, [switch]$Start) {
+    $was = Test-SteamRunning
+    if ($was) {
+        & (Join-Path (Get-SteamDir) 'steam.exe') -shutdown
+        for ($i = 0; $i -lt 60 -and (Get-Process steam -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+        if (Get-Process steam -ErrorAction SilentlyContinue) { Stop-Process -Name steam -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }
+    }
+    try { if ($While) { & $While } }
+    finally {
+        if (($was -or $Start) -and -not $env:CPMODS_STEAM) {
+            # through explorer, so Steam is never a child of this hidden server
+            Start-Process explorer.exe -ArgumentList 'steam://open/main'
+            for ($i = 0; $i -lt 60 -and -not (Get-Process steam -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+        }
+    }
 }
 
 function Get-PwshPath {
@@ -2053,7 +2091,7 @@ function New-CpShortcuts {
 function New-CpLauncher([string]$OutFile) {
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     $src = Join-Path $script:TmpDir "launcher-$PID.cs"
-    [IO.File]::WriteAllText($src, [IO.File]::ReadAllText((Join-Path $script:App 'share\launcher.cs')).Replace('CPMODS_VERSION', $script:AppVersion))
+    [IO.File]::WriteAllText($src, [IO.File]::ReadAllText((Join-Path $script:App 'share\launcher.cs')).Replace('CPMODS_NUMVER', (Get-NumericVersion $script:AppVersion)).Replace('CPMODS_VERSION', $script:AppVersion))
     try {
         $o = & $csc /nologo /target:winexe /optimize "/out:$OutFile" "/win32icon:$(Join-Path $script:App 'share\cpmods.ico')" /r:System.Windows.Forms.dll $src 2>&1
         if ($LASTEXITCODE) { throw "cpmods.exe did not compile: $(($o | Select-Object -Last 3) -join ' ')" }
@@ -2066,22 +2104,49 @@ function New-CpLauncher([string]$OutFile) {
 $script:Repo = 'Suprixel/cpmods'
 function Get-CpVersion { $script:AppVersion }
 function Test-CpCanUpdate { $script:App -ne $script:Root -and -not (Test-Path -LiteralPath (Join-Path $script:App '.git')) }
-function Test-NewerVersion([string]$A, [string]$B) { $x = $null; $y = $null; [version]::TryParse($A, [ref]$x) -and [version]::TryParse($B, [ref]$y) -and $x -gt $y }
+# versions are X.Y.Z with an optional test suffix (1.18.0-beta.2): a release is newer than its own betas, beta.10 newer than beta.9
+function Test-NewerVersion([string]$A, [string]$B) {
+    $x = [regex]::Match("$A".Trim(), '^(\d+(?:\.\d+){1,3})(?:-([0-9A-Za-z.]+))?$'); $y = [regex]::Match("$B".Trim(), '^(\d+(?:\.\d+){1,3})(?:-([0-9A-Za-z.]+))?$')
+    if (-not $x.Success -or -not $y.Success) { return $false }
+    $vx = [version]$x.Groups[1].Value; $vy = [version]$y.Groups[1].Value
+    if ($vx -ne $vy) { return $vx -gt $vy }
+    $px = $x.Groups[2].Value; $py = $y.Groups[2].Value
+    if (-not $px -or -not $py) { return -not $px -and [bool]$py }
+    $ax = $px -split '\.'; $ay = $py -split '\.'
+    for ($i = 0; $i -lt [Math]::Min($ax.Count, $ay.Count); $i++) {
+        if ($ax[$i] -eq $ay[$i]) { continue }
+        if ($ax[$i] -match '^\d+$' -and $ay[$i] -match '^\d+$') { return [long]$ax[$i] -gt [long]$ay[$i] }
+        return [string]::CompareOrdinal($ax[$i], $ay[$i]) -gt 0
+    }
+    $ax.Count -gt $ay.Count
+}
+# the version without its test suffix, for places that take numbers only (the cpmods.exe file version)
+function Get-NumericVersion([string]$V) { ($V -split '-')[0] }
 
 # the latest release: version, notes, the app zip and its SHA-256 (GitHub's own digest). A copy that cannot update asks GitHub nothing
 # GitHub dates come back from JSON as [datetime] (or text): the day as yyyy-MM-dd, which the page reads the same everywhere
 function ConvertTo-DayText($D) { try { ([datetime]$D).ToString('yyyy-MM-dd') } catch { '' } }
 function Get-CpUpdate {
-    $u = [ordered]@{ current = $script:AppVersion; can = (Test-CpCanUpdate); latest = $null; newer = $false; notes = ''; page = "https://github.com/$($script:Repo)/releases"; zip = $null; sha256 = $null; date = $null; history = @() }
+    # a beta (test) copy is also offered newer betas; a release copy only releases (GitHub's "latest" skips pre-releases)
+    $beta = $script:AppVersion -match '-'
+    $u = [ordered]@{ current = $script:AppVersion; beta = $beta; can = (Test-CpCanUpdate); latest = $null; newer = $false; notes = ''; page = "https://github.com/$($script:Repo)/releases"; zip = $null; sha256 = $null; date = $null; history = @() }
     if (-not $u.can) { return $u }
-    $r = Invoke-RestMethod "https://api.github.com/repos/$($script:Repo)/releases/latest" -Headers @{ 'User-Agent' = 'cpmods' } -TimeoutSec 20
+    $list = { @(Invoke-RestMethod "https://api.github.com/repos/$($script:Repo)/releases?per_page=20" -Headers @{ 'User-Agent' = 'cpmods' } -TimeoutSec 20) | Where-Object { -not $_.draft } }
+    $all = $null
+    if ($beta) {
+        $all = @(& $list)
+        $r = $null
+        foreach ($x in $all) { if (-not $r -or (Test-NewerVersion "$($x.tag_name)".TrimStart('v') "$($r.tag_name)".TrimStart('v'))) { $r = $x } }
+        if (-not $r) { return $u }
+    }
+    else { $r = Invoke-RestMethod "https://api.github.com/repos/$($script:Repo)/releases/latest" -Headers @{ 'User-Agent' = 'cpmods' } -TimeoutSec 20 }
     $a = @($r.assets | Where-Object { $_.name -like 'cpmods-*.zip' }) | Select-Object -First 1
     $u.latest = "$($r.tag_name)".TrimStart('v'); $u.notes = "$($r.body)"; $u.page = "$($r.html_url)"; $u.date = ConvertTo-DayText $r.published_at
     $u.newer = [bool]($a -and (Test-NewerVersion $u.latest $script:AppVersion))
     # the notes of every version between this one and the latest, for the update window (newest first)
     if ($u.newer) {
-        $all = try { @(Invoke-RestMethod "https://api.github.com/repos/$($script:Repo)/releases?per_page=20" -Headers @{ 'User-Agent' = 'cpmods' } -TimeoutSec 20) } catch { @() }
-        $u.history = @($all | Where-Object { -not $_.draft -and -not $_.prerelease } | ForEach-Object { $v = "$($_.tag_name)".TrimStart('v'); if ((Test-NewerVersion $v $script:AppVersion) -and -not (Test-NewerVersion $v $u.latest)) { [ordered]@{ v = $v; date = ConvertTo-DayText $_.published_at; notes = "$($_.body)" } } } | Select-Object -First 10)
+        if ($null -eq $all) { $all = try { @(& $list) } catch { @() } }
+        $u.history = @($all | Where-Object { $beta -or -not $_.prerelease } | ForEach-Object { $v = "$($_.tag_name)".TrimStart('v'); if ((Test-NewerVersion $v $script:AppVersion) -and -not (Test-NewerVersion $v $u.latest)) { [ordered]@{ v = $v; date = ConvertTo-DayText $_.published_at; notes = "$($_.body)" } } } | Select-Object -First 10)
     }
     if ($a) { $u.zip = "$($a.browser_download_url)"; if ("$($a.digest)" -match '^sha256:([0-9a-f]{64})$') { $u.sha256 = $Matches[1] } }
     $u

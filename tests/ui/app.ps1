@@ -4,7 +4,7 @@ pwsh -NoProfile -File "$PSScriptRoot\sandbox.ps1" -Sb $Sb | Out-Null; if ($LASTE
 . "$PSScriptRoot\cdp.ps1"
 $script:devInfo = "$Sb\state\server-dev.json"
 Add-Type -Namespace U1 -Name W -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindow(string c, string t);'
-$env:CPMODS_CDP = '9339'; $env:CPMODS_SAVES = "$Sb\savedgames"; $env:CPMODS_CONFIG = "$Sb\gameconfig"; $env:CPMODS_NOLAUNCH = '1'
+$env:CPMODS_CDP = '9339'; $env:CPMODS_SAVES = "$Sb\savedgames"; $env:CPMODS_CONFIG = "$Sb\gameconfig"; $env:CPMODS_NOLAUNCH = '1'; $env:CPMODS_STEAM = "$Sb\steam"; $env:CPMODS_RTSS = "$Sb\rtss"
 # the key map reads the game's controls: a copy, so the real file is never written
 New-Item -ItemType Directory -Force "$Sb\gameconfig" | Out-Null; Copy-Item (Join-Path $env:LOCALAPPDATA 'CD Projekt Red\Cyberpunk 2077\UserSettings.json') "$Sb\gameconfig\UserSettings.json" -ErrorAction SilentlyContinue
 Remove-Item $script:devInfo -ErrorAction SilentlyContinue
@@ -23,14 +23,14 @@ try {
     # the hidden test window counts as a background tab (20 s polls): make every page load see itself as visible
     [void](Invoke-Cdp 'Page.addScriptToEvaluateOnNewDocument' @{ source = 'Object.defineProperty(document, "hidden", { get: () => false }); Object.defineProperty(document, "visibilityState", { get: () => "visible" });' })
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/settings' })
-    Check ([bool](WaitJs 'document.querySelectorAll(".sx").length === 7')) 'settings: 7 sections (launch, backups and the game patch on the Game page, the mouse has its own)'
-    Check ((Js 'document.querySelectorAll(".sx.open").length') -eq 1) 'settings: only Downloads open at first'
-    Check ((Js 'document.querySelector("#sx-downloads .sx-t span").textContent') -like '*asks when two mods share a file*') 'settings: closed header shows values'
+    Check ([bool](WaitJs 'document.querySelectorAll(".sx-nav-item").length === 8 && document.querySelectorAll(".sx").length === 1')) 'settings: 8 topics on the left, one shown (launch, backups and the game patch on the Game page)'
+    Check ((Js 'document.querySelector(".sx-nav-item.on").id + "," + document.querySelector(".sx").id') -eq 'sxn-downloads,sx-downloads') 'settings: Downloads shown at first'
+    Check ((Js 'document.querySelector("#sxn-downloads .sx-t span").textContent') -like '*asks when two mods share a file*') 'settings: each topic on the left shows its values'
     [void](Click '[data-act="sx"][data-k="perf"]')
     Check ([bool](WaitJs '/Server/.test((document.getElementById("perf-now") || {}).innerText || "")' 12000)) 'settings: performance numbers load when opened'
-    # the Mouse section; the mouse answer depends on the PC (real hardware, read only): only its arrival is checked
-    [void](Click '[data-act="sx"][data-k="mouse"]')
-    Check ([bool](WaitJs '!!document.querySelector("#mouse-set input[data-perf=mouseOn]") && !document.querySelector("#mouse-set .spin")' 12000)) "settings: Mouse section with its switch and status ($(Js 'document.querySelector("#mouse-set .perf-now").innerText'))"
+    # the mouse is in While you play; its answer depends on the PC (real hardware, read only): only its arrival is checked
+    [void](Click '[data-act="sx"][data-k="play"]')
+    Check ([bool](WaitJs '!!document.querySelector("#sx-play [data-perf=lean]") && !!document.querySelector("#mouse-set input[data-perf=mouseOn]") && !document.querySelector("#mouse-set .spin")' 12000)) "settings: While you play with the lighter window switch and the mouse ($(Js 'document.querySelector("#mouse-set .perf-now").innerText'))"
     $setMouse = { param($js) [void](Js $js); Start-Sleep -Milliseconds 1200; (Get-Content "$Sb\state\ui.json" -Raw | ConvertFrom-Json).perf }
     $pf = & $setMouse '(() => { const e = document.querySelector("#mouse-set input[data-perf=mouseOn]"); e.checked = true; e.dispatchEvent(new Event("change", { bubbles: true })); })()'
     Check ($pf.mouse -is [long] -and $pf.mouse -ge 1 -and $pf.mouseLast -eq $pf.mouse) "settings: mouse switch on saves the profile shown ($($pf.mouse))"
@@ -39,29 +39,33 @@ try {
     Check ($last -ge 1 -and $pf.mouseLast -eq $last) "settings: another profile while on ($last)"
     $pf = & $setMouse '(() => { const e = document.querySelector("#mouse-set input[data-perf=mouseOn]"); e.checked = false; e.dispatchEvent(new Event("change", { bubbles: true })); })()'
     Check ($pf.mouse -eq 0 -and $pf.mouseLast -eq $last -and (Js 'document.querySelector("#mouse-set select").disabled') -and "$(Js 'document.querySelector("#mouse-set select").value')" -eq "$last") 'settings: mouse off keeps the chosen profile for next time'
-    # settings search: typing filters every section; a heading shows its group; nothing found says so
+    # settings search: typing searches every topic; a heading shows its group; nothing found says so
     $find = { param($q) [void](Js "(() => { const e = document.getElementById('set-q'); e.focus(); e.value = '$q'; e.dispatchEvent(new Event('input', { bubbles: true })); })()"); Start-Sleep -Milliseconds 300; "$(Js '[...document.querySelectorAll(".sx")].filter(s => !s.hidden).map(s => s.id).join()')" }
-    Check ((& $find 'polling') -eq 'sx-mouse') 'settings search: "polling" finds the Mouse section only'
+    Check ((& $find 'polling') -eq 'sx-play' -and (Js 'document.querySelectorAll(".sx-nav-item:not(.dimmed)").length') -eq 1) 'settings search: "polling" finds the mouse only, the other topics dimmed'
     Check ((& $find 'browser') -eq 'sx-downloads,sx-perf' -and (Js 'document.querySelectorAll("#sx-perf .setting:not([hidden])").length') -eq 1) 'settings search: "browser" finds the links row and the app window row'
-    Check ((& $find 'disk') -eq 'sx-perf' -and -not (Js 'document.getElementById("disk-now").hidden') -and (Js 'document.getElementById("perf-now").hidden')) 'settings search: a matching heading shows its group only'
+    # "In descriptions" does not say "pictures": only its heading does. The Window group says nothing about pictures
+    Check ((& $find 'pictures') -match 'sx-perf' -and (Js '(() => { const g = [...document.querySelectorAll("#sx-perf .set-grid")]; return g.length === 2 && [...g[0].children].every(r => !r.hidden) && g[1].hidden; })()') -eq $true) 'settings search: a matching heading shows its group only'
+    Check ((& $find 'disk') -match 'sx-disk' -and -not (Js 'document.getElementById("disk-now").hidden')) 'settings search: disk space has its own topic'
     Check (-not (& $find 'zzqx') -and -not (Js 'document.getElementById("set-none").hidden')) 'settings search: nothing found says so'
-    Check (((& $find '') -split ',').Count -eq 7 -and (Js 'document.activeElement.id') -eq 'set-q') 'settings search: clearing shows every section again, the box keeps focus'
+    Check ((& $find '') -eq 'sx-play' -and (Js 'document.activeElement.id') -eq 'set-q' -and -not (Js 'document.querySelectorAll(".sx-nav-item.dimmed").length')) 'settings search: clearing shows the chosen topic again, the box keeps focus'
     [void](Js 'document.activeElement.blur()')
+    [void](Click '[data-act="sx"][data-k="perf"]'); Start-Sleep -Milliseconds 300
     Check ((Js 'document.querySelectorAll(".perf-est").length') -eq 0) 'settings: memory numbers hidden by default'
     [void](Click '[data-act="perf-info"]')
     Check ((Js 'document.querySelectorAll(".perf-est").length') -gt 3) 'settings: memory numbers on request'
+    [void](Click '[data-act="sx"][data-k="downloads"]'); Start-Sleep -Milliseconds 300
     [void](Js '(() => { const e = document.querySelector("[data-setting=askOverwrite]"); e.checked = false; e.dispatchEvent(new Event("change", { bubbles: true })); })()'); Start-Sleep -Milliseconds 1500
     Check ((Api '/api/state').settings.askOverwrite -eq $false) 'settings: ask switch saved'
     # the page may redraw Settings after the first save: flip the switch again until the server has it on
     for ($i = 0; $i -lt 20 -and -not (Api '/api/state').settings.askOverwrite; $i++) { [void](Js '(() => { const e = document.querySelector("[data-setting=askOverwrite]"); if (!e.checked) { e.checked = true; e.dispatchEvent(new Event("change", { bubbles: true })); } })()'); Start-Sleep -Milliseconds 500 }
     Check ((Api '/api/state').settings.askOverwrite -eq $true) 'settings: ask switch back on'
-    [void](Click '[data-act="sx-all"]'); Start-Sleep -Milliseconds 300
-    Check ((Js 'document.querySelectorAll(".sx.open").length') -eq 7) 'settings: expand all'
+    [void](Click '[data-act="sx"][data-k="app"]'); Start-Sleep -Milliseconds 300
     Check ([bool](WaitJs '/cpmods \d+\.\d+/.test((document.querySelector("#upd-set") || {}).innerText || "") && /does not update itself/.test(document.querySelector("#upd-set").innerText)' 8000)) 'settings: App shows the version; this sandbox copy does not update itself'
+    $beta = "$((Api '/api/state').version)" -match '-'
+    Check ($beta -eq [bool](Js '/Test version/.test(document.getElementById("sx-app").innerText)') -and $beta -eq -not (Js 'document.getElementById("ver-tag").hidden')) "settings: a test version says so in App and by the logo (beta: $beta)"
     Shot 'ui-settings.jpg'
-    [void](Click '[data-act="sx-all"]'); Start-Sleep -Milliseconds 300
-    Check ((Js 'document.querySelectorAll(".sx.open").length') -eq 0) 'settings: collapse all'
-    [void](Click '[data-act="sx"][data-k="downloads"]'); [void](Click '[data-act="sx"][data-k="look"]'); Start-Sleep -Milliseconds 300
+    [void](Click '[data-act="sx"][data-k="look"]'); Start-Sleep -Milliseconds 300
+    Check ((Js 'document.querySelector(".sx").id + "," + document.querySelector(".sx-nav-item.on").id') -eq 'sx-look,sxn-look') 'settings: another topic replaces the one shown'
     Shot 'ui-settings2.jpg'
 
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/downloads' })
@@ -75,6 +79,9 @@ try {
     $b = Mod 'ModB'
     Check ([bool]$b) 'conflict keep: ModB installed'
     Check ((Get-Content "$g\r6\config\inputUserMappings.xml" -Raw) -eq 'A' -and (Test-Path "$g\archive\pc\mod\bbb.archive")) 'conflict keep: the other copy stays, the rest installed'
+    # nothing running or waiting once the finished jobs are cleared: one status line, the kept files full width
+    [void](WaitJs '!!document.querySelector("#dl-body [data-act=jobs-clear]")'); [void](Click '#dl-body [data-act=jobs-clear]')
+    Check ([bool](WaitJs '!!document.querySelector("#dl-body .dl-idle") && !document.getElementById("jobs") && !document.querySelector("#dl-body .dl-side")' 10000)) "downloads: idle, a status line over the kept files ($(Js 'document.getElementById(''dl-body'').innerText.slice(0, 80)'))"
 
     [void](Invoke-Cdp 'Page.navigate' @{ url = 'http://localhost:7078/#/library' })
     [void](WaitJs 'document.querySelector(''[data-act="tool"][data-tool="backups"]'')')

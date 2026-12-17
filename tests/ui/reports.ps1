@@ -4,7 +4,7 @@ $sp = $PSScriptRoot; $Sb = Join-Path ([IO.Path]::GetTempPath()) 'cpmods-uisb'
 pwsh -NoProfile -File "$sp\sandbox.ps1" -Sb $Sb | Out-Null; if ($LASTEXITCODE) { throw 'UI sandbox setup failed' }
 . "$sp\cdp.ps1"
 Add-Type -Namespace U16 -Name W -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindow(string c, string t);'
-$env:CPMODS_CDP = '9339'; $env:CPMODS_SAVES = "$Sb\savedgames"; $env:CPMODS_CONFIG = "$Sb\gameconfig"; $env:CPMODS_NOLAUNCH = '1'
+$env:CPMODS_CDP = '9339'; $env:CPMODS_SAVES = "$Sb\savedgames"; $env:CPMODS_CONFIG = "$Sb\gameconfig"; $env:CPMODS_NOLAUNCH = '1'; $env:CPMODS_STEAM = "$Sb\steam"; $env:CPMODS_RTSS = "$Sb\rtss"
 $p = Start-Process (Get-Command pwsh).Source -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$Sb\server.ps1`"", '-Dev', '-Open' -WindowStyle Hidden -PassThru
 $script:f = 0; $script:n = 0
 function Check([bool]$Ok, [string]$Msg) { if ($Ok) { $script:n++; Write-Host "ok   $Msg" } else { $script:f++; Write-Host "FAIL $Msg" -ForegroundColor Red } }
@@ -47,7 +47,8 @@ try {
     [void](Click '#nav [data-page=reports]')
     Check (Yes '/Mods are still loading/.test(document.getElementById("rep-body").innerText)') 'launch still loading: the report says so'
     Check (Yes '!!document.querySelector(".pipe-step.run")') 'a framework still loading shows as running in the flow'
-    [void](Click '[data-act=rep-mods][data-v=all]')
+    Check (Yes '(document.querySelector("[data-act=rep-tab].on") || {}).dataset?.v === "history" && document.querySelector("[data-act=rep-tab]").dataset.v === "history"') 'Play sessions: the first tab and the one shown at first'
+    [void](Click '[data-act=rep-tab][data-v=mods]'); [void](Click '[data-act=rep-mods][data-v=all]')
     Check (Yes '/Still loading/.test(document.getElementById("rep-body").innerText) && !/did not/.test(document.getElementById("rep-body").innerText)') 'mods tab: the CET mod waits, no "did not load"'
     $c0 = Js 'window.__launchCalls'
     [void](Js 'window.__settled = true')
