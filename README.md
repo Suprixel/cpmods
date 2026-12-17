@@ -2,6 +2,18 @@
 
 A simple mod manager for Cyberpunk 2077 on Windows. Find mods on Nexus, click "Slow download", and cpmods installs them, keeps track of every file, and can undo everything.
 
+## Install
+
+1. Download `cpmods-*.zip` from [Releases](../../releases/latest).
+2. Right-click the zip, "Extract All...", then double-click `Install.cmd` in the extracted folder.
+3. Follow the window. It installs PowerShell 7 if needed, finds your game (Steam, GOG or Epic), and asks for your Nexus API key (a free account is enough: <https://next.nexusmods.com/settings/api-keys>).
+
+Then open "Cyberpunk Mods" from the desktop or the Start menu. cpmods installs to `%LOCALAPPDATA%\Programs\cpmods` (no admin needed), starts from `cpmods.exe`, and shows in Windows Settings, Apps, where Uninstall removes the app but leaves your mods and data.
+
+**Updates.** When a new release is out, cpmods says so (banner and Settings, App) and updates with one click: it downloads the release from GitHub, checks its SHA-256, then closes and opens again. Your mods and settings stay. Copies installed before 1.10 need `Install.cmd` from a newer release once; it moves them to the new layout and keeps everything.
+
+From a clone of this repository: run `pwsh -File setup.ps1` (PowerShell 7.2 or newer). A git copy keeps its data beside the code and never updates itself.
+
 ## What it does
 
 - **Installs from Nexus.** Browse and search Nexus inside the app, or queue a list of mods. Clicking "Slow download" on Nexus hands the file to cpmods, which checks it and installs it.
@@ -29,18 +41,6 @@ A simple mod manager for Cyberpunk 2077 on Windows. Find mods on Nexus, click "S
 - **Modpacks.** Turn the mods you have on into a short code of letters and digits (about 300 characters for 125 mods; a longer code that also lists each file's mod is there too) to paste in any chat. A friend pastes it, or the whole message, in Downloads, Modpacks: cpmods looks the mods up on Nexus, skips mods they already have and lists the rest, as a list or as cards with pictures. Untick any mod you don't want; your older versions are ticked for an update, never for a downgrade. A mod's dependencies show under it and are ticked with it, including ones the code doesn't list (when Nexus has a single main file for them). Then cpmods makes a restore point and a mod settings backup and queues the downloads. A mistyped or cut code is refused.
 - **Share with friends.** One click makes a zip with the app and your mod list (optionally your mod settings).
 - **Light on your PC.** Made to run beside a modded game on a small computer. While the game runs, cpmods lowers its priority, gives memory back to Windows, checks less often and draws its window without the graphics card, so the game keeps the 100 to 300 MB of graphics memory the window would hold; minimized, its window is suspended (no CPU), and after 2 minutes behind other windows it gives its memory back (about 130 MB down to 15 MB). When nothing changes, the page's checks cost the server a few milliseconds each, and its full answer is only rebuilt when a file it watches changes (download progress re-sends only the downloads). Nothing is fetched from the internet on a timer: the background update check runs at most every 30 minutes, never while the game runs, and asks Nexus for file lists, with changelogs only for mods that have an update. The log and the window's crash dumps are kept small. The page gets changes as they happen instead of asking every second, keeps its files between starts, and shows the last compatibility result and Discover page at once. Optional: close the page while the window is minimized (about 300 MB freed, about 1 s to come back), and draw only the rows of long lists that are on screen.
-
-## Install
-
-1. Download `cpmods-*.zip` from [Releases](../../releases/latest).
-2. Right-click the zip, "Extract All...", then double-click `Install.cmd` in the extracted folder.
-3. Follow the window. It installs PowerShell 7 if needed, finds your game (Steam, GOG or Epic), and asks for your Nexus API key (a free account is enough: <https://next.nexusmods.com/settings/api-keys>).
-
-Then open "Cyberpunk Mods" from the desktop or the Start menu. cpmods installs to `%LOCALAPPDATA%\Programs\cpmods` (no admin needed), starts from `cpmods.exe`, and shows in Windows Settings, Apps, where Uninstall removes the app but leaves your mods and data.
-
-**Updates.** When a new release is out, cpmods says so (banner and Settings, App) and updates with one click: it downloads the release from GitHub, checks its SHA-256, then closes and opens again. Your mods and settings stay. Copies installed before 1.10 need `Install.cmd` from a newer release once; it moves them to the new layout and keeps everything.
-
-From a clone of this repository: run `pwsh -File setup.ps1` (PowerShell 7.2 or newer). A git copy keeps its data beside the code and never updates itself.
 
 ## Requirements
 
