@@ -47,6 +47,9 @@ try {
     Check ((& $find 'pictures') -match 'sx-perf' -and (Js '(() => { const g = [...document.querySelectorAll("#sx-perf .set-grid")]; return g.length === 2 && [...g[0].children].every(r => !r.hidden) && g[1].hidden; })()') -eq $true) 'settings search: a matching heading shows its group only'
     Check ((& $find 'disk') -match 'sx-disk' -and -not (Js 'document.getElementById("disk-now").hidden')) 'settings search: disk space has its own topic'
     Check (-not (& $find 'zzqx') -and -not (Js 'document.getElementById("set-none").hidden')) 'settings search: nothing found says so'
+    # the hidden note: her name in a search box shows it, removed here so it covers nothing later
+    [void](& $find 'Edlira')
+    Check ((Js '(() => { const e = document.querySelector(".love"); const t = e ? e.innerText : ""; document.querySelectorAll(".love").forEach(x => x.remove()); return t; })()') -match 'I love Edlira') 'search: the hidden note for Edlira'
     Check ((& $find '') -eq 'sx-play' -and (Js 'document.activeElement.id') -eq 'set-q' -and -not (Js 'document.querySelectorAll(".sx-nav-item.dimmed").length')) 'settings search: clearing shows the chosen topic again, the box keeps focus'
     [void](Js 'document.activeElement.blur()')
     [void](Click '[data-act="sx"][data-k="perf"]'); Start-Sleep -Milliseconds 300

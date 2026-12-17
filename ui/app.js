@@ -4822,8 +4822,21 @@
   $('#page').addEventListener('click', ev => { const sel = String(getSelection()); if (S.pane && !S.paneMin && downBack && onBack(ev.target) && (!sel.trim() || sel === downSel)) closePane(); });
   // toggle does not bubble: caught on the way down
   document.addEventListener('toggle', ev => { const d = ev.target; if (d && d.dataset && d.dataset.grp) (S.compatOpen || (S.compatOpen = {}))[d.dataset.grp] = d.open; }, true);
+  // a hidden note: her name typed in any search box (once per few seconds of typing)
+  let loveAt = 0;
+  function love() {
+    if (Date.now() - loveAt < 6000) return;
+    loveAt = Date.now();
+    const el = document.createElement('div');
+    el.className = 'love'; el.setAttribute('role', 'status');
+    el.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5S3 15 3 8.8C3 6.1 5.1 4 7.7 4c1.8 0 3.3 1 4.3 2.5C13 5 14.5 4 16.3 4 18.9 4 21 6.1 21 8.8 21 15 12 20.5 12 20.5z"/></svg><b>I love Edlira</b>';
+    el.onclick = () => el.remove();
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 4500);
+  }
   document.addEventListener('input', ev => {
     const t = ev.target;
+    if ((t.type === 'search' || t.id === 'cmdk-q') && /edlira/i.test(t.value)) love();
     const pk = (t.id || '').match(/^(cw|bw)-(l|hex)$/);
     if (pk) {
       const k = pk[1], P = PICKERS[k];

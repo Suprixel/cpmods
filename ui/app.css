@@ -1385,3 +1385,11 @@ img[data-src]:not(.in) { opacity: 0; }
 .look-row { flex-wrap: wrap; row-gap: 8px; }
 .look-row .setting-text { flex: 1 1 260px; }
 .look-row .seg { flex: none; flex-wrap: nowrap; }
+/* the hidden note (her name in any search box): above modals and toasts, gone after 4.5 s or a click */
+.love { position: fixed; left: 50%; top: 42%; z-index: 130; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 26px 44px; border: 1px solid var(--line2); border-radius: 18px; background: var(--raised); color: var(--text); box-shadow: 0 20px 60px rgba(0, 0, 0, .5); transform: translate(-50%, -50%); cursor: pointer; animation: love-in .35s ease-out, love-out .6s ease-in 3.9s forwards; }
+.love svg { width: 58px; height: 58px; fill: #ff3d6e; animation: love-beat 1.3s ease-in-out infinite; }
+.love b { font-size: 20px; letter-spacing: .02em; }
+@keyframes love-in { from { opacity: 0; transform: translate(-50%, -42%) scale(.92); } }
+@keyframes love-out { to { opacity: 0; } }
+@keyframes love-beat { 0%, 45%, 100% { transform: scale(1); } 15% { transform: scale(1.16); } 30% { transform: scale(1.04); } }
+@media (prefers-reduced-motion: reduce) { .love, .love svg { animation: none; } }
